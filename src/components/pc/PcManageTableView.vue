@@ -276,13 +276,46 @@ const paginatedQuestions = computed(() => {
   return filteredQuestions.value.slice(start, start + PAGE_SIZE);
 });
 
+watch(
+  filteredQuestions,
+  (list) => {
+    if (selectedIds.value.size === 0) return;
+    const validIds = new Set(list.map((q) => q.id));
+    let changed = false;
+    const next = new Set<string>();
+    for (const id of selectedIds.value) {
+      if (validIds.has(id)) next.add(id);
+      else changed = true;
+    }
+    if (changed) selectedIds.value = next;
+  },
+);
+
 const allSelected = computed(
   () =>
     paginatedQuestions.value.length > 0 &&
     paginatedQuestions.value.every((q) => selectedIds.value.has(q.id)),
 );
 
+const allFilteredSelected = computed(
+  () =>
+    filteredQuestions.value.length > 0 &&
+    filteredQuestions.value.every((q) => selectedIds.value.has(q.id)),
+);
+
+function selectAllFiltered() {
+  selectedIds.value = new Set(filteredQuestions.value.map((q) => q.id));
+}
+
+function clearSelection() {
+  selectedIds.value = new Set();
+}
+
 function toggleAll() {
+  if (allFilteredSelected.value) {
+    selectedIds.value = new Set();
+    return;
+  }
   if (allSelected.value) {
     const next = new Set(selectedIds.value);
     for (const q of paginatedQuestions.value) next.delete(q.id);
@@ -393,6 +426,9 @@ async function confirmAnalysisReviewModal() {
       analysisReviewDraft.value,
       note,
     );
+    const nextSel = new Set(selectedIds.value);
+    for (const id of analysisReviewTargetIds.value) nextSel.delete(id);
+    selectedIds.value = nextSel;
     analysisReviewModalOpen.value = false;
     if (analysisReviewDraft.value === 'rejected') {
       toast.info(`已将 ${count} 题标为不合格解析（退回待重写）`);
@@ -702,16 +738,45 @@ const typeLabel: Record<QuestionType, string> = QUESTION_TYPE_SHORT_LABELS;
           color: var(--text-primary);
         "
       >
-        <span class="font-medium">
-          已选中 {{ selectedIds.size }} 道题目
-          <span
-            v-if="editableSelectedIds.length < selectedIds.size"
-            class="ml-1 text-[11px] font-normal"
-            style="color: var(--text-muted)"
-          >
-            （{{ editableSelectedIds.length }} 题可编辑 · 公共题支持个人打标签）
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="font-medium tabular-nums">
+            已选中 {{ selectedIds.size }} 道题目
+            <span
+              v-if="editableSelectedIds.length < selectedIds.size"
+              class="ml-1 text-[11px] font-normal"
+              style="color: var(--text-muted)"
+            >
+              （{{ editableSelectedIds.length }} 题可编辑 · 公共题支持个人打标签）
+            </span>
           </span>
-        </span>
+          <button
+            v-if="!allFilteredSelected && filteredQuestions.length > selectedIds.size"
+            type="button"
+            data-testid="btn-select-all-filtered"
+            class="inline-flex h-6 items-center rounded border px-2 text-[11px] font-medium"
+            style="
+              background-color: var(--bg-surface);
+              border-color: var(--accent-border);
+              color: var(--accent);
+            "
+            @click="selectAllFiltered"
+          >
+            全选全部筛选结果 ({{ filteredQuestions.length }} 题)
+          </button>
+          <button
+            type="button"
+            data-testid="btn-clear-selection"
+            class="inline-flex h-6 items-center rounded border px-2 text-[11px]"
+            style="
+              background-color: var(--bg-surface);
+              border-color: var(--border-subtle);
+              color: var(--text-muted);
+            "
+            @click="clearSelection"
+          >
+            清空选择
+          </button>
+        </div>
         <div class="flex flex-wrap items-center gap-2">
           <button
             type="button"

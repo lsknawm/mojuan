@@ -565,19 +565,38 @@ export const useQuestionsStore = defineStore('questions', () => {
     review: AnalysisReviewState,
     note?: string,
   ): Promise<number> {
-    const editableIds = questionIds.filter((id) => canEditQuestion(questionMap.value.get(id)));
+    const editableIds = Array.from(
+      new Set(questionIds.filter((id) => canEditQuestion(questionMap.value.get(id)))),
+    );
     if (editableIds.length === 0) return 0;
 
-    const res = await dbRepo.batchUpdateQuestionAnalysisStatus({
-      questionIds: editableIds,
-      review,
-      note,
-    });
-    const updatedMap = new Map(
-      res.results
-        .filter((r) => r.status === 'updated')
-        .map((r) => [r.questionId, r]),
-    );
+    const CHUNK_SIZE = 500;
+    const updatedMap = new Map<
+      string,
+      {
+        questionId: string;
+        status: string;
+        analysisReview?: AnalysisReviewState;
+        analysisReviewNote?: string;
+      }
+    >();
+    let totalUpdated = 0;
+
+    for (let i = 0; i < editableIds.length; i += CHUNK_SIZE) {
+      const chunk = editableIds.slice(i, i + CHUNK_SIZE);
+      const res = await dbRepo.batchUpdateQuestionAnalysisStatus({
+        questionIds: chunk,
+        review,
+        note,
+      });
+      totalUpdated += res.updated;
+      for (const r of res.results) {
+        if (r.status === 'updated') {
+          updatedMap.set(r.questionId, r);
+        }
+      }
+    }
+
     const now = Date.now();
     questions.value = questions.value.map((q) => {
       const hit = updatedMap.get(q.id);
@@ -590,7 +609,7 @@ export const useQuestionsStore = defineStore('questions', () => {
         updatedAt: now,
       };
     });
-    return res.updated;
+    return totalUpdated;
   }
 
   return {

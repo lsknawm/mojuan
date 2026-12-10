@@ -245,6 +245,35 @@ watch([selectedBankId, selectedTags, tagMatchMode, typeFilter, statusFilter, ana
 });
 const visibleQuestions = computed(() => filteredQuestions.value.slice(0, visibleLimit.value));
 
+watch(
+  filteredQuestions,
+  (list) => {
+    if (selectedIds.value.size === 0) return;
+    const validIds = new Set(list.map((q) => q.id));
+    let changed = false;
+    const next = new Set<string>();
+    for (const id of selectedIds.value) {
+      if (validIds.has(id)) next.add(id);
+      else changed = true;
+    }
+    if (changed) selectedIds.value = next;
+  },
+);
+
+const allFilteredSelected = computed(
+  () =>
+    filteredQuestions.value.length > 0 &&
+    filteredQuestions.value.every((q) => selectedIds.value.has(q.id)),
+);
+
+function selectAllFiltered() {
+  selectedIds.value = new Set(filteredQuestions.value.map((q) => q.id));
+}
+
+function clearSelection() {
+  selectedIds.value = new Set();
+}
+
 function toggleOne(id: string) {
   const next = new Set(selectedIds.value);
   if (next.has(id)) next.delete(id);
@@ -340,6 +369,9 @@ async function confirmAnalysisReviewSheet() {
       analysisReviewDraft.value,
       note,
     );
+    const nextSel = new Set(selectedIds.value);
+    for (const id of analysisReviewTargetIds.value) nextSel.delete(id);
+    selectedIds.value = nextSel;
     analysisReviewSheetOpen.value = false;
     if (analysisReviewDraft.value === 'rejected') {
       toast.info(`已将 ${count} 题标为不合格（退回待重写）`);
@@ -534,11 +566,31 @@ const typeLabel: Record<QuestionType, string> = QUESTION_TYPE_SHORT_LABELS;
 
     <!-- Batch Bar -->
     <div
-      v-if="batchMode && selectedIds.size > 0"
+      v-if="batchMode"
       class="surface-card flex flex-wrap items-center justify-between gap-2 p-3 text-xs"
     >
-      <span>已选 {{ selectedIds.size }} 题</span>
-      <div class="flex flex-wrap items-center gap-1.5">
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="font-medium tabular-nums">已选 {{ selectedIds.size }} 题</span>
+        <button
+          v-if="!allFilteredSelected && filteredQuestions.length > 0"
+          type="button"
+          class="rounded border px-2 py-0.5 text-[11px] font-medium"
+          style="border-color: var(--accent-border); color: var(--accent)"
+          @click="selectAllFiltered"
+        >
+          全选全部 ({{ filteredQuestions.length }})
+        </button>
+        <button
+          v-if="selectedIds.size > 0"
+          type="button"
+          class="rounded border px-2 py-0.5 text-[11px]"
+          style="border-color: var(--border-subtle); color: var(--text-muted)"
+          @click="clearSelection"
+        >
+          清空
+        </button>
+      </div>
+      <div v-if="selectedIds.size > 0" class="flex flex-wrap items-center gap-1.5">
         <button
           type="button"
           class="inline-flex h-8 items-center gap-1 rounded border px-2"

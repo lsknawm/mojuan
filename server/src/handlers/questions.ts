@@ -1492,8 +1492,8 @@ export async function handleBatchUpdateAnalysisStatus(
     writeError(res, 400, '请提供 questionIds 或 items');
     return;
   }
-  if (entries.length > 200) {
-    writeError(res, 400, '单次批量状态更新最多支持 200 题');
+  if (entries.length > 2000) {
+    writeError(res, 400, '单次批量状态更新最多支持 2000 题');
     return;
   }
 
