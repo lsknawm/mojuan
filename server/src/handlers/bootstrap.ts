@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { PracticeSession, QuestionRelation, RelationKind } from '@/types/models';
 import type { AuthContext } from '../auth';
 import {
+  countPendingInboxItems,
   loadAccessibleBanks,
   loadAccessibleQuestions,
   loadUserProgressMap,
@@ -76,6 +77,8 @@ export function handleBootstrap(
     )
     .get(ac.user.id) as { cnt: number };
 
+  const pendingInboxCount = countPendingInboxItems(ctx.db, ac.user.id);
+
   writeJson(res, 200, {
     user: ac.user,
     banks,
@@ -85,5 +88,6 @@ export function handleBootstrap(
     sessions,
     settings,
     pendingExamCount: Number(pendingRow?.cnt ?? 0),
+    pendingInboxCount,
   });
 }

@@ -5,12 +5,13 @@ import path from 'node:path';
 import { loadPublicSeeds, openDatabase } from './db';
 import { ApiServer } from './server';
 
-const APP_VERSION = '2.1.0-ts';
+const APP_VERSION = '2.4.0-ts';
 
 interface CliArgs {
   addr: string;
   dbPath: string;
   seedDir: string;
+  uploadDir: string;
   selfTest: boolean;
   showVersion: boolean;
   forceReseed: boolean;
@@ -21,6 +22,7 @@ function parseArgs(argv: string[]): CliArgs {
     addr: '127.0.0.1:3101',
     dbPath: './mojuan.db',
     seedDir: '../public/seed',
+    uploadDir: '',
     selfTest: false,
     showVersion: false,
     forceReseed: false,
@@ -40,6 +42,10 @@ function parseArgs(argv: string[]): CliArgs {
       args.seedDir = argv[++i];
     } else if (a.startsWith('--seed-dir=')) {
       args.seedDir = a.slice(11);
+    } else if (a === '--upload-dir' && argv[i + 1]) {
+      args.uploadDir = argv[++i];
+    } else if (a.startsWith('--upload-dir=')) {
+      args.uploadDir = a.slice(13);
     } else if (a === '--self-test') {
       args.selfTest = true;
     } else if (a === '--version' || a === '-v') {
@@ -47,6 +53,9 @@ function parseArgs(argv: string[]): CliArgs {
     } else if (a === '--reseed') {
       args.forceReseed = true;
     }
+  }
+  if (!args.uploadDir) {
+    args.uploadDir = path.join(path.dirname(path.resolve(args.dbPath)), 'uploads');
   }
   return args;
 }
@@ -107,10 +116,10 @@ function main(): void {
   const db = openDatabase(args.dbPath);
   const seedRes = loadPublicSeeds(db, args.seedDir, args.forceReseed);
   console.log(
-    `mojuan-api ${APP_VERSION} initialized: publicBanks=${seedRes.publicBanks} publicQuestions=${seedRes.publicQuestions} (loadedNow=${seedRes.loaded})`,
+    `mojuan-api ${APP_VERSION} initialized: publicBanks=${seedRes.publicBanks} publicQuestions=${seedRes.publicQuestions} (loadedNow=${seedRes.loaded}) uploadDir=${args.uploadDir}`,
   );
 
-  const apiServer = new ApiServer(db, APP_VERSION, args.seedDir);
+  const apiServer = new ApiServer(db, APP_VERSION, args.seedDir, args.uploadDir);
   const httpServer = http.createServer(apiServer.requestListener());
   httpServer.headersTimeout = 15_000;
 

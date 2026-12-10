@@ -226,13 +226,22 @@ export const useSessionStore = defineStore('session', () => {
     await persistSession(s);
   }
 
-  async function updateDraftAnswer(questionId: string, userAnswer: string | string[]) {
+  async function updateDraftAnswer(
+    questionId: string,
+    userAnswer: string | string[],
+    subSelfEvals?: Record<string, ShortSelfEval>,
+  ) {
     const s = activeSession.value;
     if (!s) return;
     const prev = s.answers[questionId];
     s.answers[questionId] = {
       ...prev,
       userAnswer,
+      ...(subSelfEvals !== undefined
+        ? { subSelfEvals }
+        : prev?.subSelfEvals
+          ? { subSelfEvals: prev.subSelfEvals }
+          : {}),
       submitted: prev?.submitted ?? false,
     };
     await persistSession(s);
@@ -242,9 +251,12 @@ export const useSessionStore = defineStore('session', () => {
     question: Question,
     userAnswer: string | string[] | undefined,
     selfEval?: ShortSelfEval,
+    subSelfEvals?: Record<string, ShortSelfEval>,
   ): Promise<SessionAnswerState | null> {
     const s = activeSession.value;
     if (!s) return null;
+
+    const mergedSubEvals = subSelfEvals ?? s.answers[question.id]?.subSelfEvals;
 
     if (s.mode === 'exam' && !s.examSubmitted) {
       // In active exam: save answer silently without grading/revealing
@@ -252,6 +264,9 @@ export const useSessionStore = defineStore('session', () => {
         userAnswer,
         submitted: true,
         selfEval,
+        ...(mergedSubEvals && Object.keys(mergedSubEvals).length > 0
+          ? { subSelfEvals: mergedSubEvals }
+          : {}),
         answeredAt: Date.now(),
       };
       s.answers[question.id] = state;
@@ -259,12 +274,17 @@ export const useSessionStore = defineStore('session', () => {
       return state;
     }
 
-    const grade = gradeQuestion(question, userAnswer, selfEval);
+    const grade = gradeQuestion(question, userAnswer, selfEval, mergedSubEvals);
     const state: SessionAnswerState = {
       userAnswer: grade.normalizedUserAnswer,
       submitted: true,
       isCorrect: grade.isCorrect,
       selfEval: grade.selfEval,
+      ...(mergedSubEvals && Object.keys(mergedSubEvals).length > 0
+        ? { subSelfEvals: mergedSubEvals }
+        : {}),
+      ...(grade.scoreRatio !== undefined ? { scoreRatio: grade.scoreRatio } : {}),
+      ...(grade.itemResults ? { itemResults: grade.itemResults } : {}),
       revealedAnalysis: true,
       answeredAt: Date.now(),
     };
@@ -304,15 +324,19 @@ export const useSessionStore = defineStore('session', () => {
         (Array.isArray(prev.userAnswer)
           ? prev.userAnswer.some((v) => v.trim().length > 0)
           : prev.userAnswer.trim().length > 0);
+      const hasSubEval = Boolean(prev?.subSelfEvals && Object.keys(prev.subSelfEvals).length > 0);
 
-      if (hasInput || prev?.selfEval) {
-        const grade = gradeQuestion(q, prev?.userAnswer, prev?.selfEval);
+      if (hasInput || prev?.selfEval || hasSubEval) {
+        const grade = gradeQuestion(q, prev?.userAnswer, prev?.selfEval, prev?.subSelfEvals);
         s.answers[qid] = {
           ...prev,
           userAnswer: grade.normalizedUserAnswer,
           submitted: true,
           isCorrect: grade.isCorrect,
           selfEval: grade.selfEval,
+          ...(prev?.subSelfEvals ? { subSelfEvals: prev.subSelfEvals } : {}),
+          ...(grade.scoreRatio !== undefined ? { scoreRatio: grade.scoreRatio } : {}),
+          ...(grade.itemResults ? { itemResults: grade.itemResults } : {}),
           revealedAnalysis: true,
           answeredAt: prev?.answeredAt ?? Date.now(),
         };

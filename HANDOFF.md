@@ -1,6 +1,6 @@
 # 墨卷 MoJuan 全栈开发与运维接力文档（Handoff Log）
 
-> **版本**：`v2.1.0-ts`（100% Vue 3 + TypeScript + Node.js 22 纯 TS 架构）  
+> **版本**：`v2.4.0-ts`（100% Vue 3 + TypeScript + Node.js 22 纯 TS 架构）  
 > **线上地址**：`http://8.133.177.164:3001`  
 > **接力包位置**：`/opt/quiz-apps/handoff/mojuan-kaoshibao-handoff-latest.tar.gz`  
 > **服务器源码仓**：`/opt/quiz-apps/kaoshibao-src`
@@ -18,7 +18,7 @@
 | **后端运行时** | `mojuan-api.mjs`（esbuild 打包的单文件 Node ESM 服务，Zero npm runtime deps，原生使用 `node:sqlite` + `node:http` + `node:crypto`） |
 | **Systemd 服务** | `mojuan-api.service`（开机自启、`Restart=always`，运行中 `active`） |
 | **线上数据库** | `/opt/quiz-apps/kaoshibao-data/mojuan.db`（WAL 模式；已有管理员用户 `lsknawm`，20 个公共题库 / 1464 题，已有真实个人刷题进度与 4 个有效 API Token —— **严禁清空或覆盖**） |
-| **健康检查** | `GET /api/v1/health` -> `{"ok":true,"version":"2.1.0-ts","runtime":"node-ts","publicBanks":20,"publicQuestions":1464}` |
+| **健康检查** | `GET /api/v1/health` -> `{"ok":true,"version":"2.4.0-ts","runtime":"node-ts","publicBanks":20,"publicQuestions":1464}` |
 
 > ⚠️ **安全约定**：本文档与源码包中**不包含**服务器 SSH 密码或任何明文 Token。请通过各自安全通道交接服务器登录凭据与线上 Token。
 
@@ -79,6 +79,41 @@
   - [ExternalApiPanel.vue](./src/components/shared/ExternalApiPanel.vue) 新增「推送定制考卷 / 自动补写解析」双页签切换、实时待补写题数角标与一键复制 Task 提示词/curl 示例。
   - [public/sw.js](./public/sw.js) 缓存名升至 `mojuan-cache-v5`。
   - 修复线上 `/etc/nginx/conf.d/quiz-apps.conf` 第 17 行，将 `proxy_set_header Host $host;` 改为 `proxy_set_header Host $http_host;`（仅针对 3001 服务块），确保接口返回的 `imageUrls` 携带 `:3001` 端口，外部 Task 可直接 `HTTP 200` 拉取题干配图。
+
+### 里程碑 8（`v2.2.0-ts`）：Task 一体化推题补解析 & 解析质检标注闭环
+- **统一推题与补写解析接口**（[handlers/questions.ts](./server/src/handlers/questions.ts)、[externalQuestionUtils.ts](./server/src/externalQuestionUtils.ts)）：
+  - 新增 `POST /api/v1/questions/push`：单次支持最多 200 题，支持 `bankId` 或按 `bankName` 自动建库与同名复用、`defaultTags`/`defaultSource`、`externalId` 幂等键及 `deduplicateByStem` 题干去重、`onDuplicate`（`fill_analysis` / `upsert` / `skip`），并返回 `missingAnalysisIds`。对纯按已有 `questionId` 回写解析的请求不会创建多余空题库。
+  - 新增 `GET /api/v1/banks?includeStats=true`：可附带每库 `analysisStats`（已做、待补、无解析、仅占位、不合格待重写、已确认）。
+- **解析质检状态机与自动幂等迁移**（[src/utils/analysis.ts](./src/utils/analysis.ts)、[server/src/db.ts](./server/src/db.ts)）：
+  - `questions` 表新增 4 个幂等迁移列（`external_id`、`analysis_review`、`analysis_review_note`、`analysis_updated_at`）及部分唯一索引 `idx_questions_bank_external`，旧版线上库启动自动 `ALTER TABLE` 升级无损保留原数据。
+  - 新增 `PATCH /api/v1/questions/:id/analysis-status` 与 `POST /api/v1/questions/analysis-status/batch`，支持将解析标为 `rejected`（退回未做/待重写，附反馈意见）、`verified`（已确认合格）或 `auto`（恢复自动判定）。
+  - `GET /api/v1/questions/missing-analysis` 支持 `rejected_only`、`done`、`verified_only`、`keyword` 及逐库统计；`PATCH /api/v1/questions/:id/analysis`、`POST /api/v1/questions/analysis/batch` 与 `POST /api/v1/questions/push` 在重写 `rejected` 题目时无需 `overwrite: true`，`smart_append` 会自动保留原 408 元数据与 B 站视频链接、仅替换旧错误正文并重置质检状态。
+- **双端质检标注与筛选 UI**：
+  - [AnalysisPanel.vue](./src/components/shared/AnalysisPanel.vue) 新增解析状态徽章、内联「确认合格 / 标为不合格（快捷原因+意见）/ 恢复已做」与退回重写提示。
+  - [PcManageTableView.vue](./src/components/pc/PcManageTableView.vue) 与 [MobileManageCardsView.vue](./src/components/mobile/MobileManageCardsView.vue) 新增解析状态筛选、质检统计条、列表徽章与单题/批量标注弹窗/Bottom Sheet；[QuestionEditorModal.vue](./src/components/shared/QuestionEditorModal.vue) 支持直接编辑标注。
+
+### 里程碑 9（`v2.3.0-ts`）：一句话 AI 自发现规范 · 图片托管 · 待审核收件箱安全入库
+- **一句话 AI 接入规范文档**（[externalDocs.ts](./server/src/handlers/externalDocs.ts)、[docs/AI_API_GUIDE.md](./docs/AI_API_GUIDE.md)）：
+  - 新增公开端点 `GET /api/v1/ai`（等价别名 `GET /api/v1/external/docs`），按请求域名端口动态返回完整的 AI Markdown 接入规则，详述 KaTeX 双反斜杠转义铁律、禁用原生 HTML 标签、5 种题型格式、`POST /api/v1/uploads/images` 图片上传与 `Staging Inbox` 安全流程；同步强化 `GET /api/v1/external/schema` 返回 `aiEntryUrl`、`docsUrl` 与 `contentRules`。
+  - [ExternalApiPanel.vue](./src/components/shared/ExternalApiPanel.vue) 顶部新增「一句话交给 AI 执行」高亮卡片（支持一键复制传题/补解析一句话指令、查看规范链接、模拟推送 2 题到收件箱及快捷跳往收件箱）。
+- **独立图片托管与内容规范告警器**（[uploads.ts](./server/src/handlers/uploads.ts)、[contentGuard.ts](./server/src/contentGuard.ts)）：
+  - 新增 `POST /api/v1/uploads/images` 与 `GET /api/v1/uploads/images/:file`，支持 `multipart/form-data`、Raw Binary `image/*` 及 JSON（`dataUrl` / `base64` / `svg`），魔数校验 PNG/JPEG/WebP/GIF/SVG（单张限制 10MB）、SHA-256 去重落盘（可通过 CLI `--upload-dir` 配置，默认紧邻数据库 `uploads/` 目录）并清洗 SVG 内脚本与事件属性；`POST /api/v1/questions/push`、`POST /api/v1/exams` 与解析回写接口自动提取并托管内联 `data:image/...;base64,...`。
+  - 新增 `validateExternalQuestionContent` 检测 JSON 反斜杠漏转义（`\f` / `\b`）、未闭合 `$` / `$$`、本地或相对图片路径、禁用原生 HTML、选项不足与答案不匹配并返回 `warnings[]`。
+- **安全待审核收件箱与门禁**（[inbox.ts](./server/src/handlers/inbox.ts)、[src/stores/inbox.ts](./src/stores/inbox.ts)、[QuestionInboxPanel.vue](./src/components/shared/QuestionInboxPanel.vue)、[ManageQuestionsView.vue](./src/views/ManageQuestionsView.vue)）：
+  - 新增 `inbox_batches` 与 `inbox_items` 暂存表及 5 条 `/api/v1/inbox*` 路由；通过 API Token 调用 `POST /api/v1/questions/push` 推送的新题目**默认且强制**先暂存至收件箱（即使传 `directImport: true` 也会拦截并标记 `forcedInbox: true`），支持带同 `externalId` 原地更新重推；`POST /api/v1/exams` 在 API Token 下 `saveToPersonalBank` 默认为 `false`，显式开启时内联新题也同样暂存收件箱。
+  - 在「题目整理 → 外部推题收件箱」（PC 与移动端 [PcShell.vue](./src/components/pc/PcShell.vue) / [MobileShell.vue](./src/components/mobile/MobileShell.vue) 均实时展示待审核角标）支持逐题渲染公式和图片预览、单题/批量选择目标正式题库（现有或新建）并确认转入、在线微调或丢弃。
+  - [public/sw.js](./public/sw.js) 缓存名升至 `mojuan-cache-v7`。
+
+### 里程碑 10（最新 `v2.4.0-ts`）：全能 8 大题型矩阵 · 音频托管（Range 206） · 逐空高亮与复合双栏阅读
+- **全能 8 大题型与 `A–Z` 选项支持**（[models.ts](./src/types/models.ts)、[grading.ts](./src/utils/grading.ts)、[examGrading.ts](./server/src/examGrading.ts)、[externalQuestionUtils.ts](./server/src/externalQuestionUtils.ts)）：
+  - 在原有 5 种题型基础上新增 **`matching`（匹配题，如英语七选五/词库完形，支持 `matchingPrompts` 与 `matchingUnique` 去重限制）**、**`ordering`（排序题，段意/步骤重排）**、**`composite`（复合阅读/听力大题，共享材料 `stem` + `subQuestions[]` 混合支持 `single`/`multiple`/`judge`/`fill`/`short`）**；选项编号扩展至 `A–Z`（最多 26 项），`fill` 多空与 `matching`/`ordering`/`composite` 均支持逐空得分率 `scoreRatio`（0..1）与逐项判定明细 `itemResults`；`composite` 内简答小题支持独立 `subSelfEvals`（`POST /api/v1/exams/:id/self-eval` 支持 `subQuestionId`）。
+  - [contentGuard.ts](./server/src/contentGuard.ts) 新增 `local_audio_path`、`missing_matching_prompts`、`missing_sub_questions` 及复合题 `小题 N：` 递归校验。
+- **听力/朗读音频托管与 Range 流式播放**（[uploads.ts](./server/src/handlers/uploads.ts)、[db.ts](./server/src/db.ts)）：
+  - 新增 `uploaded_audio` 表以及 `POST /api/v1/uploads/audio` & `GET /api/v1/uploads/audio/:file`（支持 MP3/WAV/OGG/M4A/AAC/FLAC/OPUS/WebM，上限 25MB，SHA-256 去重，原生支持 `Range: bytes=...` `206 Partial Content` 分段拖拽播放），并暴露 CORS `Range`/`Content-Range`/`Accept-Ranges` 头。
+  - `questions` 与 `inbox_items` 表幂等迁移增加 `extra_json TEXT` 存储 `audioUrl`、`matchingPrompts`、`matchingUnique`、`subQuestions`。
+- **双端阅读分栏、逐空绿红高亮与全功能编辑器**：
+  - [QuestionRenderer.vue](./src/components/shared/QuestionRenderer.vue) 新增顶部音频播放器、填空逐空绿红高亮、匹配题池 + `<AppSelect>` 选配与去重提示、排序题上/下调序交互，以及 `composite` 复合题（**PC 宽屏左材料/右小题独立滚动双栏对照** + **移动端可折叠阅读材料卡**）与分题解析/自评；[AnalysisPanel.vue](./src/components/shared/AnalysisPanel.vue) 等联动 `subQuestions` 解析状态。
+  - [QuestionEditorModal.vue](./src/components/shared/QuestionEditorModal.vue)、[QuestionInboxPanel.vue](./src/components/shared/QuestionInboxPanel.vue)、[PcManageTableView.vue](./src/components/pc/PcManageTableView.vue)、[MobileManageCardsView.vue](./src/components/mobile/MobileManageCardsView.vue) 与 [externalDocs.ts](./server/src/handlers/externalDocs.ts)（`GET /api/v1/ai` / `GET /api/v1/external/schema`）全面接入新题型与音频上传；[public/sw.js](./public/sw.js) 缓存名升至 `mojuan-cache-v8`。
 
 ---
 
@@ -162,9 +197,9 @@ journalctl -u mojuan-api -n 100 --no-pager
 # 检查并重载 Nginx（改配置必查）
 nginx -t && systemctl reload nginx
 
-# 验证线上健康与 Schema 接口
+# 验证线上健康与 AI 规则接口
 curl -sS http://127.0.0.1:3101/api/v1/health
-curl -sS http://127.0.0.1:3101/api/v1/external/schema | head -c 500
+curl -sS http://127.0.0.1:3101/api/v1/ai | head -n 30
 
 # ✅ 正确热备 WAL 模式下的生产 SQLite（禁止直接 cp 忽略 wal/shm）
 sqlite3 /opt/quiz-apps/kaoshibao-data/mojuan.db ".backup '/tmp/mojuan-backup-$(date +%F-%H%M).db'"
@@ -176,48 +211,62 @@ sqlite3 /opt/quiz-apps/kaoshibao-data/mojuan.db ".backup '/tmp/mojuan-backup-$(d
 
 ### 1. 目录与共享模块说明
 - **前端 `src/`**：
-  - `src/api/`：`client.ts`（统一 Bearer Token / 401 重定向处理）、`remoteRepo.ts`（远端状态同步封装）。
-  - `src/stores/`：`auth.ts`、`bootstrap.ts`、`banks.ts`、`questions.ts`、`exams.ts`、`session.ts`、`settings.ts`。
+  - `src/api/`：`client.ts`（统一 Bearer Token / 401 重定向处理）、`remoteRepo.ts`（远端状态同步、Inbox 与图片上传封装）。
+  - `src/stores/`：`auth.ts`、`bootstrap.ts`、`banks.ts`、`questions.ts`、`inbox.ts`、`exams.ts`、`session.ts`、`settings.ts`。
   - `src/composables/`：`useDeviceLayout.ts`、`useKeyboardShortcuts.ts`、`useLightbox.ts`、`useQuizEngine.ts`、`useSwipeNavigation.ts`、`useToast.ts`。
-  - `src/components/`：`pc/`（PC 三栏布局与管理表格）、`mobile/`（移动端滑屏与 Bottom Sheet）、`shared/`（题干渲染、公式、标签树、弹窗与外部 API 面板）。
+  - `src/components/`：`pc/`（PC 三栏布局与管理表格）、`mobile/`（移动端滑屏与 Bottom Sheet）、`shared/`（题干渲染、公式、标签树、弹窗、外部推题收件箱 `QuestionInboxPanel.vue` 与外部 API 面板 `ExternalApiPanel.vue`）。
   - `src/db/`：`database.ts`、`repository.ts`、`seed.ts`（兼容与本地旧库迁移导入）。
 - **后端 `server/src/`**：
-  - `main.ts`：CLI 参数解析（`--addr`、`--db`、`--seed-dir`、`--self-test`、`--version`/`-v`、`--reseed`）与服务启动。
-  - `db.ts`：SQLite 初始化、WAL 调优、13 张表建表、个人标签合并与种子导入（含解析保留保护）。
+  - `main.ts`：CLI 参数解析（`--addr`、`--db`、`--seed-dir`、`--upload-dir`、`--self-test`、`--version`/`-v`、`--reseed`）与服务启动。
+  - `db.ts`：SQLite 初始化、WAL 调优、17 张表建表与 `questions`/`inbox_items` 新字段幂等迁移、个人标签合并与种子导入（含解析保留保护）。
   - `auth.ts`：PBKDF2 密码校验、Session 与 `mj_` API Token 生成与解析。
-  - `analysisUtils.ts`：解析状态判定（`empty` / `stub_only` / `has_analysis`）、配图 `imageUrls` 提取与 `smart_append` 合并。
+  - `analysisUtils.ts`、`externalQuestionUtils.ts` & `contentGuard.ts`：共享解析分类/质检、外部题目规范化及内容告警校验工具。
   - `examGrading.ts` & `weakness.ts`：组卷计分与薄弱题统计诊断引擎。
-  - `handlers/`：`auth.ts`、`backup.ts`、`banks.ts`、`bootstrap.ts`、`exams.ts`、`progress.ts`、`questions.ts`。
+  - `handlers/`：`auth.ts`、`backup.ts`、`banks.ts`、`bootstrap.ts`、`exams.ts`、`externalDocs.ts`、`inbox.ts`、`progress.ts`、`questions.ts`、`uploads.ts`。
 - **前后端零拷贝共享（见 `tsconfig.server.json`）**：
   - `src/types/models.ts`
+  - `src/utils/analysis.ts`
   - `src/utils/grading.ts`
   - `src/utils/tags.ts`
 
-### 2. SQLite 数据库 13 张表（`server/src/db.ts`）
+### 2. SQLite 数据库 17 张表（`server/src/db.ts`）
 
 1. `meta`：系统元数据键值（如种子版本/导入标记）
 2. `users`：用户信息与角色（`admin` / `user`）
 3. `user_sessions`：登录会话哈希（30 天 TTL）
 4. `api_tokens`：外部对接 API Token 哈希与权限范围
 5. `banks`：题库定义（`visibility`: `public` / `private`，关联 `owner_id`）
-6. `questions`：题目主体（题型、题干、选项 JSON、答案 JSON、解析、基础标签 JSON、难度等）
+6. `questions`：题目主体（题型、题干、选项 JSON、答案 JSON、解析、`extra_json`、基础标签 JSON、难度、`external_id`、`analysis_review`、`analysis_review_note`、`analysis_updated_at` 等）
 7. `user_progress`：用户级题目状态（状态、做题/对错次数、错题本、连对次数、收藏/存疑、单题笔记、`personal_tags_json`、`hidden_tags_json`）
 8. `answer_records`：逐次作答流水（支持错因/耗时与薄弱度计算）
 9. `relations`：题目双向关联（`similar` / `confusing` / `prerequisite`）
 10. `practice_sessions`：断点续刷会话状态
 11. `user_settings`：用户个性化设置（主题、布局偏好、连对移出次数、自动下一题等）
 12. `exams`：试卷主表（来源 `manual` / `weakness` / `external_api`、`external_id` 幂等键、进度与分数统计）
-13. `exam_items`：试卷题目明细（支持题库题目引用或外推内联快照题）
+13. `exam_items`：试卷题目明细（支持题库题目引用或外推内联快照题，含 `extra_json`）
+14. `uploaded_images`：外部上传/内联转存图片元数据与 SHA-256 索引
+15. `uploaded_audio`：外部上传音频元数据、MIME 与 SHA-256 索引
+16. `inbox_batches`：外部推题收件箱批次（建议题库、来源标签与状态统计）
+17. `inbox_items`：外部推题收件箱暂存题（含 `extra_json`、`warnings_json` 内容告警及审批/转入目标映射）
 
 ---
 
-## 六、完整 45 条 API 路由与外部 Task 对接规范
+## 六、完整 59 条 API 路由与外部 Task 对接规范
 
 ### 1. 路由全览（`server/src/server.ts`）
 
-- **健康与 Schema（免鉴权）**：
+- **健康、AI 规范文档与媒体读取（免鉴权，6 条）**：
   - `GET /api/v1/health`
+  - `GET /api/v1/ai`（AI 一句话接入完整 Markdown 规范）
+  - `GET /api/v1/external/docs`（`/api/v1/ai` 等价别名）
   - `GET /api/v1/external/schema`
+  - `GET /api/v1/uploads/images/:file`（托管图片只读下载，SVG 带沙箱 CSP）
+  - `GET /api/v1/uploads/audio/:file`（托管音频只读播放，支持 HTTP `Range` `206 Partial Content` 分段寻址）
+- **媒体上传与待审核收件箱（7 条）**：
+  - `POST /api/v1/uploads/images`（multipart / raw binary / JSON 上传并 SHA-256 去重）
+  - `POST /api/v1/uploads/audio`（multipart / raw binary 上传 MP3/WAV/OGG/M4A/AAC/FLAC/OPUS/WebM，上限 25MB，SHA-256 去重）
+  - `GET /api/v1/inbox`、`POST /api/v1/inbox/approve`、`POST /api/v1/inbox/reject`
+  - `PATCH /api/v1/inbox/items/:id`、`DELETE /api/v1/inbox/batches/:id`
 - **认证与凭证（8 条）**：
   - `POST /api/v1/auth/register`、`POST /api/v1/auth/login`、`POST /api/v1/auth/logout`
   - `GET /api/v1/auth/me`、`POST /api/v1/auth/password`
@@ -225,10 +274,13 @@ sqlite3 /opt/quiz-apps/kaoshibao-data/mojuan.db ".backup '/tmp/mojuan-backup-$(d
 - **全量同步（1 条）**：
   - `GET /api/v1/bootstrap`
 - **题库管理（4 条）**：
-  - `GET /api/v1/banks`、`POST /api/v1/banks`、`PUT /api/v1/banks/:id`、`DELETE /api/v1/banks/:id`
-- **题目与解析/个人标签（10 条）**：
-  - `GET /api/v1/questions/missing-analysis`（Task 拉取待补写解析题）
+  - `GET /api/v1/banks`（支持 `?includeStats=true`）、`POST /api/v1/banks`、`PUT /api/v1/banks/:id`、`DELETE /api/v1/banks/:id`
+- **题目、推题、补解析与质检状态（13 条）**：
+  - `POST /api/v1/questions/push`（Task 推新题入收件箱 + 已有题按 ID/去重补写/重写解析）
+  - `GET /api/v1/questions/missing-analysis`（拉取无解析 / 仅占位 / 不合格待重写 / 已完成题目）
   - `POST /api/v1/questions/analysis/batch`（Task 批量写回解析）
+  - `POST /api/v1/questions/analysis-status/batch`（批量标注 `rejected`/`verified`/`auto`）
+  - `PATCH /api/v1/questions/:id/analysis-status`（单题标注解析质量状态）
   - `PATCH /api/v1/questions/:id/analysis`（单题写回解析）
   - `POST /api/v1/questions`、`POST /api/v1/questions/bulk`、`PUT /api/v1/questions/:id`
   - `POST /api/v1/questions/delete`、`POST /api/v1/questions/migrate`
@@ -245,11 +297,13 @@ sqlite3 /opt/quiz-apps/kaoshibao-data/mojuan.db ".backup '/tmp/mojuan-backup-$(d
   - `POST /api/v1/exams/:id/self-eval`、`POST /api/v1/exams/:id/retake`、`DELETE /api/v1/exams/:id`
   - `GET /api/v1/exams/:id/result`
 
-### 2. 外部 Task 两套核心用法（支持 `Authorization: Bearer mj_<token>` 或 `X-API-Key: mj_<token>`）
-- **场景 1（推送定制考卷）**：在「考试中心 → 外部接口 / Task 对接 → 推送定制考卷」生成 Token 后，Task 可先读 `GET /api/v1/weaknesses`，再 `POST /api/v1/exams` 推送组卷（支持 `externalId` 幂等与 `saveToPersonalBank`）。
-- **场景 2（自动补写解析）**：切换至「自动补写解析」页签，可一键复制 Task 提示词：
-  1. 分页拉取：`GET /api/v1/questions/missing-analysis?limit=15&offset=0`
-  2. 批量回写：`POST /api/v1/questions/analysis/batch`（传 `mode: "smart_append"` 自动保留原 408 元数据与 B 站视频链接）。
+### 2. 外部 Task 核心用法（支持 `Authorization: Bearer mj_<token>` 或 `X-API-Key: mj_<token>`）
+- **一句话自发现**：在「设置与接口 → 外部接口」复制「一句话交给 AI 执行」发给 AI，对方读取 `GET /api/v1/ai` 后即可自助上传图片/音频（`POST /api/v1/uploads/images`、`POST /api/v1/uploads/audio`）并推送 8 类全能题型到用户收件箱。
+- **场景 1（安全推题入收件箱 + 补解析）**：API Token 调用 `POST /api/v1/questions/push` 传入的新题全部先进入「待审核收件箱」，确认格式告警无误后再在「题目整理 → 外部推题收件箱」一键转入目标题库；传入已有 `questionId` 或匹配已有正式题时可直接补写/重写解析。
+- **场景 2（自动补写 & 重写不合格解析）**：
+  1. 分页拉取：`GET /api/v1/questions/missing-analysis?limit=15&offset=0`（支持 `?mode=rejected_only` 优先重做被人工标为不合格的题目）；
+  2. 批量回写：`POST /api/v1/questions/analysis/batch`（传 `mode: "smart_append"` 自动保留原 408 元数据与 B 站视频链接，重写 `rejected` 题时自动替换旧正文并清除退回标记）。
+- **场景 3（推送定制考卷）**：Task 先读 `GET /api/v1/weaknesses`，再 `POST /api/v1/exams` 推送组卷（API Token 下 `saveToPersonalBank` 默认为 `false`，开启也会先暂存收件箱）。
 
 ---
 
@@ -260,7 +314,7 @@ sqlite3 /opt/quiz-apps/kaoshibao-data/mojuan.db ".backup '/tmp/mojuan-backup-$(d
 3. **Node 22 ESM 文件后缀**：服务端测试/临时运行文件必须以 `.mjs` 或 `.js` 结尾（如 `/tmp/mojuan-api.new.mjs`），否则 Node 报 `ERR_UNKNOWN_FILE_EXTENSION`。
 4. **低内存服务器构建**：机器物理内存仅 `1.6 GiB`（配 `2 GiB` Swap），在服务器直接执行 Vite / TypeScript 构建务必带上 `NODE_OPTIONS="--max-old-space-size=1024"`（`deploy-local.sh` 已内置）。
 5. **UI 组件规范**：`src/` 内禁止出现原生 `<select>` 标签，所有下拉选择器一律使用 [AppSelect.vue](./src/components/shared/AppSelect.vue)。
-6. **PWA 缓存刷新**：修改前端静态资源结构后，应同步递增 [public/sw.js](./public/sw.js) 的 `CACHE_NAME`（当前为 `mojuan-cache-v5`），避免客户端停留在旧缓存。
+6. **PWA 缓存刷新**：修改前端静态资源结构后，应同步递增 [public/sw.js](./public/sw.js) 的 `CACHE_NAME`（当前为 `mojuan-cache-v8`），避免客户端停留在旧缓存。
 7. **Nginx 端口头保留**：保持 `/etc/nginx/conf.d/quiz-apps.conf` 第 17 行为 `proxy_set_header Host $http_host;`，切勿回退为 `$host`（否则会丢失 `:3001`，导致外部 Task 拉取 `imageUrls` 时落到 80 端口 404）。
 
 ---

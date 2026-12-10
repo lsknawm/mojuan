@@ -50,7 +50,28 @@ export function buildSingleBankPayload(
 }
 
 function mapExternalQuestionType(raw: string): QuestionType {
-  const s = (raw || '').toLowerCase();
+  const s = (raw || '').trim().toLowerCase();
+  if (
+    s === 'composite' ||
+    s === 'reading' ||
+    s === 'reading_comprehension' ||
+    s === 'cloze_mc' ||
+    s.includes('复合') ||
+    s.includes('阅读') ||
+    s.includes('完形') ||
+    s.includes('材料')
+  ) {
+    return 'composite';
+  }
+  if (
+    s === 'matching' ||
+    s === 'seven_choose_five' ||
+    s.includes('匹配') ||
+    s.includes('七选五')
+  ) {
+    return 'matching';
+  }
+  if (s === 'ordering' || s === 'sequence' || s.includes('排序')) return 'ordering';
   if (s === 'single' || s === 'single_choice' || s.includes('单选')) return 'single';
   if (s === 'multiple' || s === 'multi' || s === 'multiple_choice' || s.includes('多选')) {
     return 'multiple';
@@ -71,6 +92,10 @@ interface ExameowQuestionRaw {
   chapter?: string;
   category?: string;
   difficulty?: number;
+  audioUrl?: string;
+  matchingPrompts?: Question['matchingPrompts'];
+  matchingUnique?: boolean;
+  subQuestions?: Question['subQuestions'];
 }
 
 interface ExameowBankRaw {
@@ -145,14 +170,14 @@ export function parseBackupOrBankJson(rawJsonText: string): ParsedImportBundle {
       const normalizedOptions = Array.isArray(rq.options)
         ? rq.options.map((opt, optIdx) => {
             if (typeof opt === 'string') {
-              const labelMatch = opt.match(/^([A-Fa-f])[.、．)）:：\s]+(.*)$/);
+              const labelMatch = opt.match(/^([A-Za-z])[.、．)）:：\s]+(.*)$/);
               if (labelMatch) {
                 return { label: labelMatch[1].toUpperCase(), content: labelMatch[2].trim() };
               }
-              return { label: String.fromCharCode(65 + optIdx), content: opt };
+              return { label: optIdx < 26 ? String.fromCharCode(65 + optIdx) : String(optIdx + 1), content: opt };
             }
             return {
-              label: (opt.label || String.fromCharCode(65 + optIdx)).toUpperCase(),
+              label: (opt.label || (optIdx < 26 ? String.fromCharCode(65 + optIdx) : String(optIdx + 1))).toUpperCase(),
               content: opt.content || '',
             };
           })
@@ -167,13 +192,13 @@ export function parseBackupOrBankJson(rawJsonText: string): ParsedImportBundle {
       if (qType === 'fill' && typeof answer === 'string') {
         answer = answer ? [answer] : [''];
       }
-      if (qType === 'multiple' && typeof answer === 'string') {
+      if ((qType === 'multiple' || qType === 'matching' || qType === 'ordering') && typeof answer === 'string') {
         answer = answer.match(/[A-Za-z]/g)?.map((c) => c.toUpperCase()) ?? [];
       }
 
       const difficulty: 1 | 2 | 3 = rq.difficulty === 3 ? 3 : rq.difficulty === 2 ? 2 : 1;
 
-      questions.push({
+      const built: Question = {
         id: createId('q'),
         bankId,
         type: qType,
@@ -192,7 +217,16 @@ export function parseBackupOrBankJson(rawJsonText: string): ParsedImportBundle {
         orderIndex: idx,
         createdAt: now,
         updatedAt: now,
-      });
+      };
+      if (rq.audioUrl) built.audioUrl = String(rq.audioUrl).trim();
+      if (Array.isArray(rq.matchingPrompts) && rq.matchingPrompts.length > 0) {
+        built.matchingPrompts = rq.matchingPrompts;
+      }
+      if (rq.matchingUnique === true) built.matchingUnique = true;
+      if (Array.isArray(rq.subQuestions) && rq.subQuestions.length > 0) {
+        built.subQuestions = rq.subQuestions;
+      }
+      questions.push(built);
     });
   }
 

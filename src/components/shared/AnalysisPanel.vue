@@ -2,23 +2,30 @@
 import { computed, ref, watch } from 'vue';
 import {
   BookOpen,
+  CheckCircle2,
   Link2,
   NotebookPen,
   Plus,
+  RotateCcw,
   Scissors,
+  ShieldCheck,
+  ThumbsDown,
   Eye,
   Edit3,
   ImagePlus,
-  CheckCircle2,
   AlertTriangle,
 } from 'lucide-vue-next';
 import RichContent from './RichContent.vue';
 import type {
+  AnalysisReviewState,
   Question,
   QuestionProgress,
   RelationKind,
   ResolvedRelation,
 } from '@/types/models';
+import { useQuestionsStore } from '@/stores/questions';
+import { useToast } from '@/composables/useToast';
+import { getAnalysisStatusMeta, resolveEffectiveAnalysisStatus } from '@/utils/analysis';
 import { formatAnswerForDisplay } from '@/utils/grading';
 import { formatDateTime } from '@/utils/id';
 import { extractImageFromClipboard, fileToCompressedDataUrl, insertTextAtCursor } from '@/utils/image';
@@ -39,19 +46,121 @@ const emit = defineEmits<{
   addRelation: [];
 }>();
 
+const questionsStore = useQuestionsStore();
+const toast = useToast();
+
 const noteDraft = ref('');
 const notePreviewMode = ref(false);
 const noteTextareaRef = ref<HTMLTextAreaElement | null>(null);
 const noteSavedHint = ref(false);
 
+const rejectBoxOpen = ref(false);
+const rejectNoteDraft = ref('');
+const savingReview = ref(false);
+
+const REJECT_PRESETS = [
+  '步骤太简略',
+  '推导或答案有误',
+  '缺少选项辨析',
+  '公式/格式混乱',
+] as const;
+
+const liveQuestion = computed(
+  () => questionsStore.questionMap.get(props.question.id) ?? props.question,
+);
+
+const canEditAnalysis = computed(
+  () =>
+    questionsStore.questionMap.has(props.question.id) &&
+    questionsStore.canEditQuestion(liveQuestion.value),
+);
+
+const analysisStatus = computed(() =>
+  resolveEffectiveAnalysisStatus(
+    liveQuestion.value.analysis,
+    liveQuestion.value.analysisReview,
+    liveQuestion.value.subQuestions,
+  ),
+);
+
+const statusMeta = computed(() => getAnalysisStatusMeta(analysisStatus.value));
+
+const statusBadgeStyle = computed(() => {
+  const tone = statusMeta.value.tone;
+  if (tone === 'correct') {
+    return {
+      backgroundColor: 'var(--correct-soft)',
+      borderColor: 'var(--correct-border)',
+      color: 'var(--correct-text)',
+    };
+  }
+  if (tone === 'mark') {
+    return {
+      backgroundColor: 'var(--mark-soft)',
+      borderColor: 'var(--mark-border)',
+      color: 'var(--mark-text)',
+    };
+  }
+  if (tone === 'wrong') {
+    return {
+      backgroundColor: 'var(--wrong-soft)',
+      borderColor: 'var(--wrong-border)',
+      color: 'var(--wrong-text)',
+    };
+  }
+  return {
+    backgroundColor: 'var(--bg-subtle)',
+    borderColor: 'var(--border-subtle)',
+    color: 'var(--text-muted)',
+  };
+});
+
 watch(
   () => [props.question.id, props.progress?.note] as const,
-  () => {
+  ([newId], oldVal) => {
     noteDraft.value = props.progress?.note ?? '';
     noteSavedHint.value = false;
+    if (!oldVal || newId !== oldVal[0]) {
+      rejectBoxOpen.value = false;
+      rejectNoteDraft.value = '';
+    }
   },
   { immediate: true },
 );
+
+function openRejectBox() {
+  rejectNoteDraft.value = liveQuestion.value.analysisReviewNote ?? '';
+  rejectBoxOpen.value = true;
+}
+
+function appendRejectPreset(preset: string) {
+  const cur = rejectNoteDraft.value.trim();
+  if (!cur) {
+    rejectNoteDraft.value = preset;
+  } else if (!cur.includes(preset)) {
+    rejectNoteDraft.value = `${cur}；${preset}`;
+  }
+}
+
+async function applyAnalysisReview(review: AnalysisReviewState, note?: string) {
+  if (savingReview.value) return;
+  savingReview.value = true;
+  try {
+    await questionsStore.setQuestionAnalysisReview(liveQuestion.value.id, review, note);
+    rejectBoxOpen.value = false;
+    if (review === 'rejected') {
+      toast.info('已标为不合格解析，已自动退回 Task 待重写队列');
+    } else if (review === 'verified') {
+      toast.success('已确认该题解析合格');
+    } else {
+      toast.success('已恢复自动判定状态');
+    }
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '更新解析状态失败');
+  } finally {
+    savingReview.value = false;
+  }
+}
 
 const displayAnswer = computed(() => formatAnswerForDisplay(props.question));
 
@@ -185,18 +294,244 @@ async function handleNoteImagePick(e: Event) {
 
     <!-- Official Analysis -->
     <div>
-      <h3
-        class="mb-2 flex items-center gap-1.5 text-xs font-semibold tracking-wide uppercase"
-        style="color: var(--text-muted)"
+      <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <h3
+            class="flex items-center gap-1.5 text-xs font-semibold tracking-wide uppercase"
+            style="color: var(--text-muted)"
+          >
+            <BookOpen class="h-3.5 w-3.5" />
+            题目解析
+          </h3>
+          <span
+            data-testid="analysis-status-badge"
+            class="inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium"
+            :style="statusBadgeStyle"
+          >
+            {{ statusMeta.label }}
+          </span>
+        </div>
+
+        <div v-if="canEditAnalysis" class="flex flex-wrap items-center gap-1.5">
+          <template v-if="analysisStatus === 'has_analysis'">
+            <button
+              type="button"
+              data-testid="btn-verify-analysis"
+              :disabled="savingReview"
+              class="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium transition-colors disabled:opacity-50"
+              style="
+                border-color: var(--correct-border);
+                background-color: var(--correct-soft);
+                color: var(--correct-text);
+              "
+              @click="applyAnalysisReview('verified')"
+            >
+              <ShieldCheck class="h-3 w-3" />
+              <span>确认合格</span>
+            </button>
+            <button
+              type="button"
+              data-testid="btn-reject-analysis"
+              :disabled="savingReview"
+              class="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium transition-colors disabled:opacity-50"
+              style="
+                border-color: var(--wrong-border);
+                background-color: var(--wrong-soft);
+                color: var(--wrong-text);
+              "
+              @click="openRejectBox"
+            >
+              <ThumbsDown class="h-3 w-3" />
+              <span>标为不合格</span>
+            </button>
+          </template>
+
+          <template v-else-if="analysisStatus === 'verified'">
+            <button
+              type="button"
+              data-testid="btn-unverify-analysis"
+              :disabled="savingReview"
+              class="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] transition-colors disabled:opacity-50"
+              style="
+                border-color: var(--border-subtle);
+                background-color: var(--bg-subtle);
+                color: var(--text-secondary);
+              "
+              @click="applyAnalysisReview('auto')"
+            >
+              <RotateCcw class="h-3 w-3" />
+              <span>取消确认</span>
+            </button>
+            <button
+              type="button"
+              data-testid="btn-reject-analysis"
+              :disabled="savingReview"
+              class="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium transition-colors disabled:opacity-50"
+              style="
+                border-color: var(--wrong-border);
+                background-color: var(--wrong-soft);
+                color: var(--wrong-text);
+              "
+              @click="openRejectBox"
+            >
+              <ThumbsDown class="h-3 w-3" />
+              <span>标为不合格</span>
+            </button>
+          </template>
+
+          <template v-else-if="analysisStatus === 'rejected'">
+            <button
+              type="button"
+              data-testid="btn-restore-analysis"
+              :disabled="savingReview"
+              class="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium transition-colors disabled:opacity-50"
+              style="
+                border-color: var(--border-strong);
+                background-color: var(--bg-surface);
+                color: var(--text-primary);
+              "
+              @click="applyAnalysisReview('auto')"
+            >
+              <RotateCcw class="h-3 w-3" />
+              <span>恢复已做</span>
+            </button>
+            <button
+              type="button"
+              :disabled="savingReview"
+              class="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] transition-colors disabled:opacity-50"
+              style="
+                border-color: var(--wrong-border);
+                background-color: var(--wrong-soft);
+                color: var(--wrong-text);
+              "
+              @click="openRejectBox"
+            >
+              <span>修改说明</span>
+            </button>
+          </template>
+
+          <template v-else>
+            <button
+              type="button"
+              data-testid="btn-reject-analysis"
+              :disabled="savingReview"
+              class="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] transition-colors disabled:opacity-50"
+              style="
+                border-color: var(--border-subtle);
+                background-color: var(--bg-subtle);
+                color: var(--text-secondary);
+              "
+              @click="openRejectBox"
+            >
+              <ThumbsDown class="h-3 w-3" />
+              <span>标为待重写</span>
+            </button>
+          </template>
+        </div>
+      </div>
+
+      <!-- Inline Reject / Redo Reason Box -->
+      <div
+        v-if="rejectBoxOpen && canEditAnalysis"
+        data-testid="analysis-reject-box"
+        class="mb-3 space-y-2.5 rounded-lg border p-3"
+        style="
+          background-color: var(--wrong-soft);
+          border-color: var(--wrong-border);
+        "
       >
-        <BookOpen class="h-3.5 w-3.5" />
-        题目解析
-      </h3>
+        <div class="text-xs font-medium" style="color: var(--wrong-text)">
+          标记为「解析不合格（退回待重写）」：该题将重新进入 Task 待补写列表
+        </div>
+        <div class="flex flex-wrap gap-1.5">
+          <button
+            v-for="preset in REJECT_PRESETS"
+            :key="preset"
+            type="button"
+            class="rounded-full border px-2 py-0.5 text-[11px] transition-colors"
+            style="
+              background-color: var(--bg-surface);
+              border-color: var(--wrong-border);
+              color: var(--text-secondary);
+            "
+            @click="appendRejectPreset(preset)"
+          >
+            + {{ preset }}
+          </button>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <input
+            v-model="rejectNoteDraft"
+            data-testid="input-reject-note"
+            type="text"
+            placeholder="可选：填写改进意见供 Task 参考（如：推导跳步太多）"
+            class="h-8 min-w-[200px] flex-1 rounded-md border px-2.5 text-xs outline-none"
+            style="
+              background-color: var(--bg-surface);
+              border-color: var(--border-strong);
+              color: var(--text-primary);
+            "
+          />
+          <button
+            type="button"
+            data-testid="btn-confirm-reject-analysis"
+            :disabled="savingReview"
+            class="h-8 rounded-md px-3 text-xs font-medium text-white disabled:opacity-50"
+            style="background-color: var(--wrong)"
+            @click="applyAnalysisReview('rejected', rejectNoteDraft)"
+          >
+            确认标为不合格/未做解析
+          </button>
+          <button
+            type="button"
+            class="h-8 rounded-md border px-2.5 text-xs"
+            style="
+              background-color: var(--bg-surface);
+              border-color: var(--border-strong);
+              color: var(--text-secondary);
+            "
+            @click="rejectBoxOpen = false"
+          >
+            取消
+          </button>
+        </div>
+      </div>
+
+      <!-- Rejected Warning Banner -->
+      <div
+        v-if="analysisStatus === 'rejected'"
+        data-testid="analysis-rejected-banner"
+        class="mb-2.5 flex items-start gap-2 rounded-lg border px-3 py-2 text-xs"
+        style="
+          background-color: var(--wrong-soft);
+          border-color: var(--wrong-border);
+          color: var(--wrong-text);
+        "
+      >
+        <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+        <div class="space-y-0.5">
+          <div class="font-medium">已标为不合格解析（待 Task 重写）</div>
+          <div v-if="liveQuestion.analysisReviewNote" class="opacity-90">
+            意见说明：{{ liveQuestion.analysisReviewNote }}
+          </div>
+        </div>
+      </div>
+
       <div class="reading-analysis" style="color: var(--text-primary)">
         <RichContent
-          v-if="question.analysis"
-          :content="question.analysis"
+          v-if="liveQuestion.analysis"
+          :content="liveQuestion.analysis"
         />
+        <p
+          v-else-if="
+            liveQuestion.type === 'composite' &&
+            liveQuestion.subQuestions?.some((sq) => Boolean(sq.analysis?.trim()))
+          "
+          class="text-sm"
+          style="color: var(--text-secondary)"
+        >
+          各小题分项解析已展示于上方题卡内，亦可在下方复盘笔记中补充总结。
+        </p>
         <p v-else class="text-sm" style="color: var(--text-muted)">暂无解析，可在下方复盘笔记中补充或编辑题目。</p>
       </div>
     </div>

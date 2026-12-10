@@ -177,7 +177,12 @@ export const useExamsStore = defineStore('exams', () => {
 
   async function updateSelfEval(
     examId: string,
-    payload: { itemId?: string; questionId?: string; selfEval: ShortSelfEval },
+    payload: {
+      itemId?: string;
+      questionId?: string;
+      subQuestionId?: string;
+      selfEval: ShortSelfEval;
+    },
   ): Promise<ExamRecord> {
     const res = await apiRequest<{ exam: ExamRecord; updatedProgress?: QuestionProgress }>(
       `/api/v1/exams/${encodeURIComponent(examId)}/self-eval`,

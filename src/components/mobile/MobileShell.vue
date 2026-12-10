@@ -14,6 +14,7 @@ import {
 } from 'lucide-vue-next';
 import { useAuthStore } from '@/stores/auth';
 import { useExamsStore } from '@/stores/exams';
+import { useInboxStore } from '@/stores/inbox';
 import { useQuestionsStore } from '@/stores/questions';
 import { useSessionStore } from '@/stores/session';
 import { useSettingsStore } from '@/stores/settings';
@@ -22,6 +23,7 @@ const route = useRoute();
 const router = useRouter();
 const authStore = useAuthStore();
 const examsStore = useExamsStore();
+const inboxStore = useInboxStore();
 const settingsStore = useSettingsStore();
 const questionsStore = useQuestionsStore();
 const sessionStore = useSessionStore();
@@ -35,6 +37,7 @@ const isFullScreenRoute = computed(
 );
 const wrongCount = computed(() => questionsStore.wrongBookQuestions.length);
 const unfinishedExams = computed(() => examsStore.unfinishedCount);
+const pendingInbox = computed(() => inboxStore.pendingCount);
 
 const tabs = computed(() => [
   { path: '/', label: '题库', icon: Database, badge: 0, badgeKind: 'wrong' as const },
@@ -47,7 +50,13 @@ const tabs = computed(() => [
   },
   { path: '/wrong-book', label: '错题', icon: BookMarked, badge: wrongCount.value, badgeKind: 'wrong' as const },
   { path: '/collections', label: '专项', icon: BookmarkCheck, badge: 0, badgeKind: 'wrong' as const },
-  { path: '/manage', label: '整理', icon: FolderKanban, badge: 0, badgeKind: 'wrong' as const },
+  {
+    path: '/manage',
+    label: '整理',
+    icon: FolderKanban,
+    badge: pendingInbox.value,
+    badgeKind: 'accent' as const,
+  },
 ]);
 
 function isActivePath(path: string): boolean {

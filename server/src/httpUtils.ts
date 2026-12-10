@@ -28,10 +28,31 @@ export function writeError(
   writeJson(res, status, { error: message, message });
 }
 
-export async function readRawBody(
+export function writeText(
+  res: ServerResponse,
+  status: number,
+  body: string,
+  contentType = 'text/plain; charset=utf-8',
+): void {
+  res.statusCode = status;
+  res.setHeader('Content-Type', contentType);
+  res.end(body);
+}
+
+export function getRequestBaseUrl(req: IncomingMessage): string {
+  const xfProto = req.headers['x-forwarded-proto'];
+  const proto = Array.isArray(xfProto) ? xfProto[0] : xfProto;
+  const scheme = proto && proto.toLowerCase() === 'https' ? 'https' : 'http';
+  const xfHost = req.headers['x-forwarded-host'];
+  const hostHeader = Array.isArray(xfHost) ? xfHost[0] : xfHost;
+  const host = hostHeader || req.headers.host || 'localhost:3001';
+  return `${scheme}://${host}`;
+}
+
+export async function readRawBuffer(
   req: IncomingMessage,
   maxBytes = 32 * 1024 * 1024,
-): Promise<string> {
+): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let total = 0;
@@ -42,7 +63,7 @@ export async function readRawBody(
       total += chunk.length;
       if (total > maxBytes) {
         settled = true;
-        reject(new HttpError(413, '请求体过大（限制 32MB）'));
+        reject(new HttpError(413, `请求体过大（限制 ${Math.round(maxBytes / (1024 * 1024))}MB）`));
         req.destroy();
         return;
       }
@@ -52,7 +73,7 @@ export async function readRawBody(
     req.on('end', () => {
       if (settled) return;
       settled = true;
-      resolve(Buffer.concat(chunks).toString('utf8'));
+      resolve(Buffer.concat(chunks));
     });
 
     req.on('error', (err) => {
@@ -61,6 +82,14 @@ export async function readRawBody(
       reject(err);
     });
   });
+}
+
+export async function readRawBody(
+  req: IncomingMessage,
+  maxBytes = 32 * 1024 * 1024,
+): Promise<string> {
+  const buf = await readRawBuffer(req, maxBytes);
+  return buf.toString('utf8');
 }
 
 export async function readJsonBody<T = Record<string, unknown>>(

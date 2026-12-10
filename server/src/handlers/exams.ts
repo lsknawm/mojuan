@@ -8,12 +8,12 @@ import type {
   ExamStatus,
   PracticeViewStyle,
   Question,
-  QuestionOption,
   QuestionProgress,
   SessionAnswerState,
   UserProfile,
 } from '@/types/models';
 import { type AuthContext, newId } from '../auth';
+import { validateExternalQuestionContent } from '../contentGuard';
 import {
   loadAccessibleBanks,
   loadAccessibleQuestions,
@@ -21,6 +21,8 @@ import {
   loadUserSettings,
   normalizeTagSlice,
   safeJsonParse,
+  serializeQuestionExtra,
+  toSqlNull,
   upsertUserProgress,
   withTransaction,
 } from '../db';
@@ -30,132 +32,22 @@ import {
   hasAnswerInput,
   normalizeSelfEval,
 } from '../examGrading';
-import { readJsonBody, readOptionalJsonBody, writeError, writeJson } from '../httpUtils';
+import {
+  type ExternalQuestionInput,
+  normalizeExternalQuestion,
+} from '../externalQuestionUtils';
+import { getRequestBaseUrl, readJsonBody, readOptionalJsonBody, writeError, writeJson } from '../httpUtils';
 import { analyzeWeaknesses } from '../weakness';
 import { canEditBank, getBankRecord } from './banks';
 import type { HandlerContext } from './context';
-
-interface ExternalQuestionInput {
-  id?: string;
-  type?: string;
-  stem?: string;
-  options?: unknown[];
-  answer?: unknown;
-  analysis?: string;
-  tags?: string[];
-  difficulty?: number;
-  source?: string;
-  points?: number;
-  sectionTitle?: string;
-}
+import { createOrReuseInboxBatch, stageQuestionIntoInbox } from './inbox';
+import { extractAndHostInlineImages } from './uploads';
 
 interface ExamItemSpec {
   questionId?: string;
   question?: ExternalQuestionInput;
   points?: number;
   sectionTitle?: string;
-}
-
-const OPT_LABEL_RE = /^([A-Fa-f])[.、．)）:：\s]+(.*)$/;
-
-function mapExternalType(raw?: string): Question['type'] {
-  const s = String(raw ?? '').trim().toLowerCase();
-  if (!s || s === 'single' || s === 'single_choice' || s.includes('单选')) {
-    return 'single';
-  }
-  if (s === 'multiple' || s === 'multi' || s === 'multiple_choice' || s.includes('多选')) {
-    return 'multiple';
-  }
-  if (s === 'judge' || s === 'true_false' || s.includes('判断')) {
-    return 'judge';
-  }
-  if (s === 'fill' || s === 'fill_blank' || s.includes('填空')) {
-    return 'fill';
-  }
-  return 'short';
-}
-
-function normalizeExternalQuestion(
-  input: ExternalQuestionInput,
-  bankId: string,
-  orderIdx: number,
-  now: number,
-): Question {
-  const qType = mapExternalType(input.type);
-  const rawOpts = Array.isArray(input.options) ? input.options : [];
-  const opts: QuestionOption[] = [];
-
-  for (let idx = 0; idx < rawOpts.length; idx++) {
-    const rawOpt = rawOpts[idx];
-    const defaultLbl = String.fromCharCode(65 + idx);
-    if (typeof rawOpt === 'string') {
-      const trimmed = rawOpt.trim();
-      const m = trimmed.match(OPT_LABEL_RE);
-      if (m) {
-        opts.push({ label: m[1].toUpperCase(), content: m[2].trim() });
-      } else {
-        opts.push({ label: defaultLbl, content: trimmed });
-      }
-    } else if (rawOpt && typeof rawOpt === 'object') {
-      const rec = rawOpt as Record<string, unknown>;
-      const rawLbl = rec.label !== undefined && rec.label !== null ? String(rec.label).trim() : '';
-      const lbl = rawLbl ? rawLbl.toUpperCase() : defaultLbl;
-      const content = rec.content !== undefined && rec.content !== null ? String(rec.content) : '';
-      opts.push({ label: lbl, content });
-    }
-  }
-
-  if (qType === 'judge' && opts.length === 0) {
-    opts.push({ label: 'A', content: '正确' }, { label: 'B', content: '错误' });
-  }
-
-  let ans: string | string[];
-  if (input.answer === undefined || input.answer === null) {
-    if (qType === 'fill') ans = [''];
-    else if (qType === 'multiple') ans = [];
-    else ans = '';
-  } else if (qType === 'fill') {
-    if (Array.isArray(input.answer)) {
-      ans = input.answer.map((x) => String(x ?? ''));
-    } else {
-      const s = String(input.answer).trim();
-      ans = s ? [s] : [''];
-    }
-  } else if (qType === 'multiple') {
-    if (Array.isArray(input.answer)) {
-      ans = input.answer.map((x) => String(x ?? '').trim().toUpperCase()).filter(Boolean);
-    } else {
-      const letters = String(input.answer).match(/[A-Za-z]/g) ?? [];
-      ans = letters.map((l) => l.toUpperCase());
-    }
-  } else {
-    ans = Array.isArray(input.answer)
-      ? String(input.answer[0] ?? '')
-      : String(input.answer);
-  }
-
-  const diffNum = Number(input.difficulty ?? 2);
-  const difficulty = (diffNum >= 1 && diffNum <= 3 ? Math.trunc(diffNum) : 2) as 1 | 2 | 3;
-  const qId = String(input.id ?? '').trim() || newId('q');
-  const tags = normalizeTagSlice(input.tags);
-
-  const q: Question = {
-    id: qId,
-    bankId,
-    type: qType,
-    stem: String(input.stem ?? ''),
-    options: opts,
-    answer: ans,
-    analysis: String(input.analysis ?? ''),
-    tags,
-    baseTags: [...tags],
-    difficulty,
-    orderIndex: orderIdx,
-    createdAt: now + orderIdx,
-    updatedAt: now + orderIdx,
-  };
-  if (input.source) q.source = String(input.source);
-  return q;
 }
 
 function assignExamPoints(items: ExamItem[], requestedTotal: number): number {
@@ -257,14 +149,23 @@ function insertExamWithItems(
   withTransaction(db, () => {
     if (inlineQuestions.length > 0) {
       const qStmt = db.prepare(
-        `INSERT INTO questions (id, bank_id, type, stem, options_json, answer_json, analysis, tags_json, difficulty, source, order_index, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO questions (
+           id, bank_id, type, stem, options_json, answer_json, analysis, tags_json,
+           difficulty, source, external_id, analysis_review, analysis_review_note, analysis_updated_at,
+           extra_json, order_index, created_at, updated_at
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            stem = excluded.stem,
            options_json = excluded.options_json,
            answer_json = excluded.answer_json,
            analysis = excluded.analysis,
            tags_json = excluded.tags_json,
+           external_id = COALESCE(excluded.external_id, questions.external_id),
+           analysis_review = excluded.analysis_review,
+           analysis_review_note = excluded.analysis_review_note,
+           analysis_updated_at = COALESCE(excluded.analysis_updated_at, questions.analysis_updated_at),
+           extra_json = excluded.extra_json,
            updated_at = excluded.updated_at`,
       );
       for (const nq of inlineQuestions) {
@@ -279,6 +180,11 @@ function insertExamWithItems(
           JSON.stringify(normalizeTagSlice(nq.tags)),
           nq.difficulty,
           nq.source ?? '',
+          nq.externalId ? nq.externalId : null,
+          nq.analysisReview ?? 'auto',
+          nq.analysisReviewNote ?? '',
+          toSqlNull(nq.analysisUpdatedAt),
+          serializeQuestionExtra(nq),
           nq.orderIndex,
           nq.createdAt,
           nq.updatedAt,
@@ -437,8 +343,35 @@ function loadExamRecordAndItems(
             ? snap.answer.length
             : 1;
         snap.answer = Array.from({ length: blankCount }, () => '');
-      } else if (snap.type === 'multiple') {
+      } else if (snap.type === 'matching') {
+        const promptCount =
+          Array.isArray(snap.matchingPrompts) && snap.matchingPrompts.length > 0
+            ? snap.matchingPrompts.length
+            : Array.isArray(snap.answer)
+              ? snap.answer.length
+              : 0;
+        snap.answer = Array.from({ length: promptCount }, () => '');
+      } else if (snap.type === 'multiple' || snap.type === 'ordering') {
         snap.answer = [];
+      } else if (snap.type === 'composite') {
+        snap.answer = '';
+        if (Array.isArray(snap.subQuestions)) {
+          snap.subQuestions = snap.subQuestions.map((sq) => {
+            let maskedSubAns: string | string[] = '';
+            if (sq.type === 'fill') {
+              const cnt =
+                Array.isArray(sq.answer) && sq.answer.length > 1 ? sq.answer.length : 1;
+              maskedSubAns = Array.from({ length: cnt }, () => '');
+            } else if (sq.type === 'multiple') {
+              maskedSubAns = [];
+            }
+            return {
+              ...sq,
+              answer: maskedSubAns,
+              analysis: '',
+            };
+          });
+        }
       } else {
         snap.answer = '';
       }
@@ -833,10 +766,13 @@ export async function handleCreateExam(
     return;
   }
 
+  const baseUrl = getRequestBaseUrl(req);
   const hasInline = specs.some((sp) => Boolean(sp.question));
-  const saveToBank = body.saveToPersonalBank ?? true;
+  const saveToBank = ac.isApiToken
+    ? body.saveToPersonalBank === true
+    : (body.saveToPersonalBank ?? true);
   let personalBankId = '';
-  if (hasInline && saveToBank) {
+  if (hasInline && saveToBank && !ac.isApiToken) {
     personalBankId = ensurePersonalExternalBank(
       ctx.db,
       ac.user,
@@ -853,6 +789,7 @@ export async function handleCreateExam(
   const examId = newId('exam');
   const items: ExamItem[] = [];
   const inlineSavedQuestions: Question[] = [];
+  const inboxCandidateQuestions: Question[] = [];
 
   let baseOrderIndex = 0;
   if (personalBankId) {
@@ -866,14 +803,74 @@ export async function handleCreateExam(
     const sp = specs[idx];
     if (sp.question) {
       const targetBank = personalBankId || 'ephemeral_exam';
+      const hostStr = (s: string) => extractAndHostInlineImages(ctx, ac.user.id, s, baseUrl).text;
+      const hostedQuestionInput: ExternalQuestionInput = {
+        ...sp.question,
+        stem: hostStr(String(sp.question.stem ?? '')),
+        analysis:
+          sp.question.analysis !== undefined
+            ? hostStr(String(sp.question.analysis ?? ''))
+            : undefined,
+        options: Array.isArray(sp.question.options)
+          ? sp.question.options.map((opt) =>
+              typeof opt === 'string'
+                ? hostStr(opt)
+                : opt && typeof opt === 'object'
+                  ? {
+                      ...opt,
+                      content: hostStr(String((opt as { content?: unknown }).content ?? '')),
+                    }
+                  : opt,
+            )
+          : sp.question.options,
+        matchingPrompts: Array.isArray(sp.question.matchingPrompts)
+          ? sp.question.matchingPrompts.map((p) =>
+              typeof p === 'string'
+                ? hostStr(p)
+                : p && typeof p === 'object'
+                  ? {
+                      ...p,
+                      content: hostStr(String((p as { content?: unknown }).content ?? '')),
+                    }
+                  : p,
+            )
+          : sp.question.matchingPrompts,
+        subQuestions: Array.isArray(sp.question.subQuestions)
+          ? sp.question.subQuestions.map((sq) => {
+              if (!sq || typeof sq !== 'object') return sq;
+              const rec = sq as Record<string, unknown>;
+              return {
+                ...rec,
+                stem: hostStr(String(rec.stem ?? '')),
+                analysis:
+                  rec.analysis !== undefined ? hostStr(String(rec.analysis ?? '')) : undefined,
+                options: Array.isArray(rec.options)
+                  ? rec.options.map((opt) =>
+                      typeof opt === 'string'
+                        ? hostStr(opt)
+                        : opt && typeof opt === 'object'
+                          ? {
+                              ...opt,
+                              content: hostStr(String((opt as { content?: unknown }).content ?? '')),
+                            }
+                          : opt,
+                    )
+                  : rec.options,
+              };
+            })
+          : sp.question.subQuestions,
+      };
+
       const nq = normalizeExternalQuestion(
-        sp.question,
+        hostedQuestionInput,
         targetBank,
         baseOrderIndex + inlineSavedQuestions.length,
         now,
       );
-      if (saveToBank && personalBankId) {
+      if (saveToBank && !ac.isApiToken && personalBankId) {
         inlineSavedQuestions.push(nq);
+      } else if (saveToBank && ac.isApiToken) {
+        inboxCandidateQuestions.push(nq);
       }
       const pts =
         sp.points && sp.points > 0
@@ -973,12 +970,55 @@ export async function handleCreateExam(
 
   insertExamWithItems(ctx.db, exam, items, inlineSavedQuestions);
 
+  let inboxBatchId = '';
+  let stagedToInbox = false;
+  if (ac.isApiToken && saveToBank && inboxCandidateQuestions.length > 0) {
+    withTransaction(ctx.db, () => {
+      const batchRes = createOrReuseInboxBatch(ctx.db, {
+        userId: ac.user.id,
+        title: `考卷收题：${title}`,
+        sourceLabel: sourceLabel || '外部考卷推送',
+        suggestedBankId: String(body.targetBankId ?? '').trim() || undefined,
+        suggestedBankName: String(body.targetBankName ?? '').trim() || '外部推送题库',
+        suggestedBankCategory: '外部考试',
+        suggestedBankColor: '#7C3AED',
+        visibility: 'private',
+        now,
+      });
+      inboxBatchId = batchRes.batchId;
+      stagedToInbox = true;
+      for (let i = 0; i < inboxCandidateQuestions.length; i++) {
+        const iq = inboxCandidateQuestions[i];
+        const warnings = validateExternalQuestionContent({
+          type: iq.type,
+          stem: iq.stem,
+          options: iq.options,
+          answer: iq.answer,
+          analysis: iq.analysis,
+          audioUrl: iq.audioUrl,
+          matchingPrompts: iq.matchingPrompts,
+          matchingUnique: iq.matchingUnique,
+          subQuestions: iq.subQuestions,
+        });
+        stageQuestionIntoInbox(ctx.db, {
+          batchId: inboxBatchId,
+          userId: ac.user.id,
+          question: iq,
+          warnings,
+          orderIndex: i,
+          now,
+        });
+      }
+    });
+  }
+
   const masked = loadExamRecordAndItems(ctx.db, examId, ac.user.id, true);
   writeJson(res, 201, {
     exam,
     items: masked?.items ?? items,
     examUrl: `/exams/${exam.id}`,
     personalBankId,
+    ...(stagedToInbox ? { stagedToInbox: true, inboxBatchId } : {}),
   });
 }
 
@@ -1155,7 +1195,7 @@ export async function handleSubmitExam(
 
   for (const it of items) {
     const state = answers[it.questionId] ?? answers[it.id] ?? { submitted: false };
-    const hasInput = hasAnswerInput(state.userAnswer, state.selfEval);
+    const hasInput = hasAnswerInput(state.userAnswer, state.selfEval, state.subSelfEvals);
 
     if (!hasInput && !state.submitted) {
       unansweredCount += 1;
@@ -1163,7 +1203,7 @@ export async function handleSubmitExam(
       continue;
     }
 
-    const grade = gradeExamItem(it.snapshot, state.userAnswer, state.selfEval);
+    const grade = gradeExamItem(it.snapshot, state.userAnswer, state.selfEval, state.subSelfEvals);
     const ptsEarned = Math.round(it.points * grade.scoreMultiplier * 10) / 10;
     earnedScore += ptsEarned;
     if (grade.isCorrect) {
@@ -1178,6 +1218,11 @@ export async function handleSubmitExam(
       submitted: true,
       isCorrect: grade.isCorrect,
       selfEval: grade.selfEval,
+      ...(state.subSelfEvals && Object.keys(state.subSelfEvals).length > 0
+        ? { subSelfEvals: state.subSelfEvals }
+        : {}),
+      scoreRatio: grade.scoreMultiplier,
+      ...(grade.itemResults ? { itemResults: grade.itemResults } : {}),
       revealedAnalysis: true,
       answeredAt: ansAt,
       pointsEarned: ptsEarned,
@@ -1263,6 +1308,7 @@ export async function handleSelfEvalExam(
   const body = await readJsonBody<{
     itemId?: string;
     questionId?: string;
+    subQuestionId?: string;
     selfEval?: string;
   }>(req, '自评参数错误');
 
@@ -1296,14 +1342,26 @@ export async function handleSelfEvalExam(
   const now = Date.now();
   const answers = exam.answers ?? (exam.answers = {});
   const curAns = answers[target.questionId] ?? { submitted: true };
-  const grade = gradeExamItem(target.snapshot, curAns.userAnswer, validEval);
+  const subId = String(body.subQuestionId ?? '').trim();
+  const nextSelfEval = subId && target.snapshot.type === 'composite' ? curAns.selfEval : validEval;
+  const nextSubSelfEvals =
+    subId && target.snapshot.type === 'composite'
+      ? { ...(curAns.subSelfEvals ?? {}), [subId]: validEval }
+      : curAns.subSelfEvals;
+
+  const grade = gradeExamItem(target.snapshot, curAns.userAnswer, nextSelfEval, nextSubSelfEvals);
   const ptsEarned = Math.round(target.points * grade.scoreMultiplier * 10) / 10;
 
   answers[target.questionId] = {
     userAnswer: grade.normalizedUserAnswer,
     submitted: true,
     isCorrect: grade.isCorrect,
-    selfEval: validEval,
+    selfEval: grade.selfEval ?? nextSelfEval,
+    ...(nextSubSelfEvals && Object.keys(nextSubSelfEvals).length > 0
+      ? { subSelfEvals: nextSubSelfEvals }
+      : {}),
+    scoreRatio: grade.scoreMultiplier,
+    ...(grade.itemResults ? { itemResults: grade.itemResults } : {}),
     revealedAnalysis: true,
     answeredAt: now,
     pointsEarned: ptsEarned,
@@ -1320,7 +1378,7 @@ export async function handleSelfEvalExam(
       unansweredCount += 1;
       continue;
     }
-    const rItem = gradeExamItem(it.snapshot, st.userAnswer, st.selfEval);
+    const rItem = gradeExamItem(it.snapshot, st.userAnswer, st.selfEval, st.subSelfEvals);
     const pItem = Math.round(it.points * rItem.scoreMultiplier * 10) / 10;
     earnedScore += pItem;
     if (rItem.isCorrect) correctCount += 1;

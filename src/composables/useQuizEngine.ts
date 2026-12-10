@@ -62,9 +62,15 @@ export function useQuizEngine() {
     question: Question,
     userAnswer: string | string[] | undefined,
     selfEval?: ShortSelfEval,
+    subSelfEvals?: Record<string, ShortSelfEval>,
   ) {
     const wasInWrongBook = Boolean(questionsStore.getProgress(question.id)?.inWrongBook);
-    const state = await sessionStore.submitQuestionAnswer(question, userAnswer, selfEval);
+    const state = await sessionStore.submitQuestionAnswer(
+      question,
+      userAnswer,
+      selfEval,
+      subSelfEvals,
+    );
     const nowInWrongBook = Boolean(questionsStore.getProgress(question.id)?.inWrongBook);
     if (wasInWrongBook && !nowInWrongBook && state?.isCorrect) {
       toast.success('已连续答对达标，自动移出错题本！');
@@ -155,6 +161,47 @@ export function useQuizEngine() {
     await submitAndTrack(question, text, selfEval);
   }
 
+  async function updateStructuredDraft(
+    question: Question,
+    values: string[],
+    subSelfEvals?: Record<string, ShortSelfEval>,
+  ) {
+    const s = session.value;
+    if (!s) return;
+    await sessionStore.updateDraftAnswer(question.id, values, subSelfEvals);
+    if (s.mode === 'exam' && !s.examSubmitted) {
+      await sessionStore.submitQuestionAnswer(question, values, undefined, subSelfEvals);
+    }
+  }
+
+  async function submitStructuredAnswer(
+    question: Question,
+    values: string[],
+    subSelfEvals?: Record<string, ShortSelfEval>,
+  ) {
+    await submitAndTrack(question, values, undefined, subSelfEvals);
+  }
+
+  async function evaluateSubShort(
+    question: Question,
+    subId: string,
+    selfEval: ShortSelfEval,
+  ) {
+    const s = session.value;
+    if (!s) return;
+    const prev = s.answers[question.id];
+    const nextSubEvals: Record<string, ShortSelfEval> = {
+      ...(prev?.subSelfEvals ?? {}),
+      [subId]: selfEval,
+    };
+    const currentArr = Array.isArray(prev?.userAnswer) ? [...prev.userAnswer] : [];
+    if (s.mode === 'practice' && !prev?.submitted) {
+      await sessionStore.updateDraftAnswer(question.id, currentArr, nextSubEvals);
+      return;
+    }
+    await submitAndTrack(question, currentArr, prev?.selfEval, nextSubEvals);
+  }
+
   async function toggleStar(question: Question) {
     const starred = await questionsStore.toggleStar(question);
     toast.info(starred ? '已加入收藏夹' : '已取消收藏');
@@ -189,6 +236,9 @@ export function useQuizEngine() {
     submitFillAnswer,
     updateShortDraft,
     evaluateShortAnswer,
+    updateStructuredDraft,
+    submitStructuredAnswer,
+    evaluateSubShort,
     toggleStar,
     toggleDoubt,
     saveNote,

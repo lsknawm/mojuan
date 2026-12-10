@@ -1,14 +1,17 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
+import { FolderKanban, Inbox } from 'lucide-vue-next';
 import { useRoute, useRouter } from 'vue-router';
 import PcManageTableView from '@/components/pc/PcManageTableView.vue';
 import MobileManageCardsView from '@/components/mobile/MobileManageCardsView.vue';
 import QuestionEditorModal from '@/components/shared/QuestionEditorModal.vue';
+import QuestionInboxPanel from '@/components/shared/QuestionInboxPanel.vue';
 import SmartImportModal from '@/components/shared/SmartImportModal.vue';
 import RelationPickerModal from '@/components/shared/RelationPickerModal.vue';
 import type { Question } from '@/types/models';
 import { useDeviceLayout } from '@/composables/useDeviceLayout';
 import { useBanksStore } from '@/stores/banks';
+import { useInboxStore } from '@/stores/inbox';
 import { useQuestionsStore } from '@/stores/questions';
 import { useSessionStore } from '@/stores/session';
 import { useToast } from '@/composables/useToast';
@@ -17,9 +20,30 @@ const route = useRoute();
 const router = useRouter();
 const { useMobileInterface } = useDeviceLayout();
 const banksStore = useBanksStore();
+const inboxStore = useInboxStore();
 const questionsStore = useQuestionsStore();
 const sessionStore = useSessionStore();
 const toast = useToast();
+
+const activeTab = ref<'bank' | 'inbox'>(route.query.tab === 'inbox' ? 'inbox' : 'bank');
+
+watch(
+  () => route.query.tab,
+  (tab) => {
+    activeTab.value = tab === 'inbox' ? 'inbox' : 'bank';
+  },
+);
+
+function switchTab(tab: 'bank' | 'inbox') {
+  activeTab.value = tab;
+  const nextQuery = { ...route.query };
+  if (tab === 'inbox') {
+    nextQuery.tab = 'inbox';
+  } else {
+    delete nextQuery.tab;
+  }
+  void router.replace({ query: nextQuery });
+}
 
 const initialBankId = computed(() =>
   typeof route.query.bankId === 'string' ? route.query.bankId : undefined,
@@ -75,8 +99,14 @@ async function handleSaveQuestion(
       options: payload.options,
       answer: payload.answer,
       analysis: payload.analysis,
+      analysisReview: payload.analysisReview,
+      analysisReviewNote: payload.analysisReviewNote,
       tags: payload.tags,
       difficulty: payload.difficulty,
+      audioUrl: payload.audioUrl,
+      matchingPrompts: payload.matchingPrompts,
+      matchingUnique: payload.matchingUnique,
+      subQuestions: payload.subQuestions,
     });
     toast.success('题目已更新');
   } else {
@@ -86,8 +116,14 @@ async function handleSaveQuestion(
       options: payload.options,
       answer: payload.answer,
       analysis: payload.analysis,
+      analysisReview: payload.analysisReview,
+      analysisReviewNote: payload.analysisReviewNote,
       tags: payload.tags,
       difficulty: payload.difficulty,
+      audioUrl: payload.audioUrl,
+      matchingPrompts: payload.matchingPrompts,
+      matchingUnique: payload.matchingUnique,
+      subQuestions: payload.subQuestions,
     });
     toast.success('已添加新题目');
   }
@@ -112,26 +148,81 @@ async function handleStartPracticeSubset(
 </script>
 
 <template>
-  <MobileManageCardsView
-    v-if="useMobileInterface"
-    :initial-bank-id="initialBankId"
-    :initial-tag="initialTag"
-    @add-question="openAddQuestion"
-    @edit-question="openEditQuestion"
-    @smart-import="(id) => { importBankId = id; importOpen = true; }"
-    @open-relation-picker="(qid) => (relationSourceId = qid)"
-    @start-practice-subset="handleStartPracticeSubset"
-  />
-  <PcManageTableView
-    v-else
-    :initial-bank-id="initialBankId"
-    :initial-tag="initialTag"
-    @add-question="openAddQuestion"
-    @edit-question="openEditQuestion"
-    @smart-import="(id) => { importBankId = id; importOpen = true; }"
-    @open-relation-picker="(qid) => (relationSourceId = qid)"
-    @start-practice-subset="handleStartPracticeSubset"
-  />
+  <div class="flex min-h-0 flex-1 flex-col">
+    <!-- Top Tab Bar -->
+    <div
+      class="flex shrink-0 items-center justify-between gap-2 border-b px-4 py-2 sm:px-6"
+      style="background-color: var(--bg-surface); border-color: var(--border-subtle)"
+    >
+      <div
+        class="inline-flex rounded-lg p-0.5 text-xs font-medium"
+        style="background-color: var(--bg-subtle)"
+      >
+        <button
+          type="button"
+          data-testid="manage-tab-bank"
+          class="inline-flex h-8 items-center gap-1.5 rounded-md px-3 transition-colors"
+          :style="{
+            backgroundColor: activeTab === 'bank' ? 'var(--bg-surface)' : 'transparent',
+            color: activeTab === 'bank' ? 'var(--text-primary)' : 'var(--text-muted)',
+          }"
+          @click="switchTab('bank')"
+        >
+          <FolderKanban class="h-3.5 w-3.5" style="color: var(--accent)" />
+          <span>正式题库</span>
+        </button>
+
+        <button
+          type="button"
+          data-testid="manage-tab-inbox"
+          class="inline-flex h-8 items-center gap-1.5 rounded-md px-3 transition-colors"
+          :style="{
+            backgroundColor: activeTab === 'inbox' ? 'var(--bg-surface)' : 'transparent',
+            color: activeTab === 'inbox' ? 'var(--text-primary)' : 'var(--text-muted)',
+          }"
+          @click="switchTab('inbox')"
+        >
+          <Inbox class="h-3.5 w-3.5" style="color: var(--accent)" />
+          <span>外部推题收件箱</span>
+          <span
+            v-if="inboxStore.pendingCount > 0"
+            data-testid="manage-tab-inbox-badge"
+            class="tabular-nums rounded-full px-1.5 py-0.5 text-[10px] font-semibold text-white"
+            style="background-color: var(--accent)"
+          >
+            {{ inboxStore.pendingCount }}
+          </span>
+        </button>
+      </div>
+    </div>
+
+    <div v-if="activeTab === 'inbox'" class="min-h-0 flex-1 overflow-y-auto">
+      <QuestionInboxPanel />
+    </div>
+
+    <template v-else>
+      <MobileManageCardsView
+        v-if="useMobileInterface"
+        :initial-bank-id="initialBankId"
+        :initial-tag="initialTag"
+        @add-question="openAddQuestion"
+        @edit-question="openEditQuestion"
+        @smart-import="(id) => { importBankId = id; importOpen = true; }"
+        @open-relation-picker="(qid) => (relationSourceId = qid)"
+        @start-practice-subset="handleStartPracticeSubset"
+      />
+      <PcManageTableView
+        v-else
+        :initial-bank-id="initialBankId"
+        :initial-tag="initialTag"
+        @add-question="openAddQuestion"
+        @edit-question="openEditQuestion"
+        @smart-import="(id) => { importBankId = id; importOpen = true; }"
+        @open-relation-picker="(qid) => (relationSourceId = qid)"
+        @start-practice-subset="handleStartPracticeSubset"
+      />
+    </template>
+  </div>
 
   <QuestionEditorModal
     :open="editorOpen"

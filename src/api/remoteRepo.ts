@@ -1,12 +1,21 @@
-import { apiRequest } from './client';
+import { ApiError, apiRequest, getAuthToken } from './client';
 import type {
+  AnalysisReviewState,
   AnswerRecord,
   AppSettings,
+  CompositeSubQuestion,
+  EffectiveAnalysisStatus,
+  InboxBatch,
+  InboxItem,
   PracticeSession,
+  PushContentWarning,
   Question,
   QuestionBank,
+  QuestionOption,
   QuestionProgress,
   QuestionRelation,
+  UploadedAudioResult,
+  UploadedImageResult,
   UserProfile,
 } from '@/types/models';
 import type { ParsedImportBundle } from '@/utils/backup';
@@ -20,6 +29,7 @@ export interface RemoteBootstrapResponse {
   sessions: PracticeSession[];
   settings: AppSettings;
   pendingExamCount: number;
+  pendingInboxCount?: number;
 }
 
 export const remoteRepo = {
@@ -82,6 +92,46 @@ export const remoteRepo = {
     await apiRequest('/api/v1/questions/migrate', {
       method: 'POST',
       body: { questionIds, targetBankId },
+    });
+  },
+
+  async updateQuestionAnalysisStatus(
+    questionId: string,
+    payload: { review: AnalysisReviewState; note?: string },
+  ): Promise<{
+    questionId: string;
+    analysisReview: AnalysisReviewState;
+    analysisReviewNote: string;
+    analysisStatus: EffectiveAnalysisStatus;
+    needsAnalysis: boolean;
+    analysisUpdatedAt: number;
+  }> {
+    return apiRequest(
+      `/api/v1/questions/${encodeURIComponent(questionId)}/analysis-status`,
+      { method: 'PATCH', body: payload },
+    );
+  },
+
+  async batchUpdateQuestionAnalysisStatus(payload: {
+    questionIds: string[];
+    review: AnalysisReviewState;
+    note?: string;
+  }): Promise<{
+    updated: number;
+    failed: number;
+    results: Array<{
+      questionId: string;
+      status: string;
+      analysisReview?: AnalysisReviewState;
+      analysisReviewNote?: string;
+      analysisStatus?: EffectiveAnalysisStatus;
+      needsAnalysis?: boolean;
+      error?: string;
+    }>;
+  }> {
+    return apiRequest('/api/v1/questions/analysis-status/batch', {
+      method: 'POST',
+      body: payload,
     });
   },
 
@@ -173,5 +223,195 @@ export const remoteRepo = {
         settings: bundle.settings,
       },
     });
+  },
+
+  async fetchInbox(
+    status: 'pending' | 'approved' | 'rejected' | 'all' = 'pending',
+    batchId?: string,
+  ): Promise<{
+    pendingCount: number;
+    totalBatches: number;
+    batches: InboxBatch[];
+  }> {
+    const params = new URLSearchParams({ status });
+    if (batchId) params.set('batchId', batchId);
+    return apiRequest(`/api/v1/inbox?${params.toString()}`);
+  },
+
+  async updateInboxItem(
+    itemId: string,
+    patch: {
+      type?: Question['type'];
+      stem?: string;
+      options?: Question['options'];
+      answer?: Question['answer'];
+      analysis?: string;
+      tags?: string[];
+      difficulty?: Question['difficulty'];
+      source?: string;
+      audioUrl?: string;
+      matchingPrompts?: QuestionOption[];
+      matchingUnique?: boolean;
+      subQuestions?: CompositeSubQuestion[];
+      analysisReview?: AnalysisReviewState;
+      analysisReviewNote?: string;
+    },
+  ): Promise<{ item: InboxItem }> {
+    return apiRequest(`/api/v1/inbox/items/${encodeURIComponent(itemId)}`, {
+      method: 'PATCH',
+      body: patch,
+    });
+  },
+
+  async approveInbox(payload: {
+    batchId?: string;
+    itemIds?: string[];
+    targetBankId?: string;
+    targetBankName?: string;
+    targetBankCategory?: string;
+    targetBankDescription?: string;
+    targetBankColor?: string;
+    visibility?: string;
+    deduplicateByStem?: boolean;
+    onDuplicate?: 'skip' | 'fill_analysis' | 'upsert';
+  }): Promise<{
+    bank: QuestionBank & { created: boolean };
+    approved: number;
+    updated: number;
+    skipped: number;
+    importedQuestions: Question[];
+    results: Array<{
+      inboxItemId: string;
+      questionId: string;
+      status: string;
+    }>;
+    pendingCount: number;
+  }> {
+    return apiRequest('/api/v1/inbox/approve', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  async rejectInbox(payload: {
+    batchId?: string;
+    itemIds?: string[];
+    note?: string;
+  }): Promise<{
+    rejected: number;
+    pendingCount: number;
+  }> {
+    return apiRequest('/api/v1/inbox/reject', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  async deleteInboxBatch(batchId: string): Promise<{
+    deleted: boolean;
+    pendingCount: number;
+  }> {
+    return apiRequest(`/api/v1/inbox/batches/${encodeURIComponent(batchId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async pushQuestionsToInbox(payload: {
+    bankId?: string;
+    bankName?: string;
+    bankCategory?: string;
+    batchTitle?: string;
+    sourceLabel?: string;
+    defaultTags?: string[];
+    questions: Array<Record<string, unknown>>;
+  }): Promise<{
+    deliveryMode: 'inbox' | 'direct' | 'backfill_only';
+    forcedInbox: boolean;
+    inboxBatch: {
+      id: string;
+      title: string;
+      sourceLabel: string;
+      suggestedBankId?: string;
+      suggestedBankName: string;
+      pendingCount: number;
+      reviewUrl: string;
+    } | null;
+    summary: {
+      total: number;
+      staged: number;
+      stagedUpdated: number;
+      failed: number;
+      warningCount: number;
+    };
+    stagedIds: string[];
+    results: Array<{
+      index: number;
+      questionId: string;
+      inboxItemId?: string;
+      status: string;
+      warnings?: PushContentWarning[];
+    }>;
+  }> {
+    return apiRequest('/api/v1/questions/push', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  async uploadImage(
+    payload:
+      | File
+      | {
+          dataUrl?: string;
+          base64?: string;
+          mimeType?: string;
+          svg?: string;
+          filename?: string;
+        },
+  ): Promise<UploadedImageResult> {
+    if (typeof File !== 'undefined' && payload instanceof File) {
+      const form = new FormData();
+      form.append('file', payload, payload.name);
+      const token = getAuthToken();
+      const res = await fetch('/api/v1/uploads/images', {
+        method: 'POST',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        body: form,
+      });
+      const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!res.ok) {
+        const msg =
+          (typeof json.error === 'string' && json.error) ||
+          (typeof json.message === 'string' && json.message) ||
+          `上传失败 (${res.status})`;
+        throw new ApiError(res.status, msg);
+      }
+      return json as unknown as UploadedImageResult;
+    }
+
+    return apiRequest<UploadedImageResult>('/api/v1/uploads/images', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  async uploadAudio(file: File): Promise<UploadedAudioResult> {
+    const form = new FormData();
+    form.append('file', file, file.name);
+    const token = getAuthToken();
+    const res = await fetch('/api/v1/uploads/audio', {
+      method: 'POST',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      body: form,
+    });
+    const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!res.ok) {
+      const msg =
+        (typeof json.error === 'string' && json.error) ||
+        (typeof json.message === 'string' && json.message) ||
+        `音频上传失败 (${res.status})`;
+      throw new ApiError(res.status, msg);
+    }
+    return json as unknown as UploadedAudioResult;
   },
 };

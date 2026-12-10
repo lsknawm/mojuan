@@ -311,6 +311,36 @@ function handleUpdateShort(item: ExamItem, text: string) {
   scheduleProgressSave();
 }
 
+function handleUpdateStructured(
+  item: ExamItem,
+  values: string[],
+  subSelfEvals?: Record<string, ShortSelfEval>,
+) {
+  if (!exam.value || exam.value.status !== 'in_progress') return;
+  const q = item.snapshot;
+  const hasAnswer =
+    q.type === 'ordering'
+      ? values.length > 0
+      : q.type === 'composite'
+        ? values.some((v) => {
+            const trimmed = v.trim();
+            return trimmed.length > 0 && trimmed !== '[]' && trimmed !== '[""]';
+          }) || Boolean(subSelfEvals && Object.keys(subSelfEvals).length > 0)
+        : values.some((v) => v.trim().length > 0);
+  const existing = localAnswers.value[item.questionId];
+  localAnswers.value = {
+    ...localAnswers.value,
+    [item.questionId]: {
+      ...existing,
+      userAnswer: values,
+      ...(subSelfEvals !== undefined ? { subSelfEvals } : {}),
+      submitted: hasAnswer,
+      answeredAt: Date.now(),
+    },
+  };
+  scheduleProgressSave();
+}
+
 async function handleSubmitExam() {
   if (!exam.value || submitting.value) return;
   submitting.value = true;
@@ -331,11 +361,39 @@ async function handleSubmitExam() {
   }
 }
 
-async function handleSelfEval(item: ExamItem, selfEval: ShortSelfEval) {
+async function handleSelfEval(item: ExamItem, selfEval: ShortSelfEval, subQuestionId?: string) {
   if (!exam.value) return;
+  if (exam.value.status === 'in_progress') {
+    const existing = localAnswers.value[item.questionId];
+    if (subQuestionId) {
+      const nextSubEvals = { ...(existing?.subSelfEvals ?? {}), [subQuestionId]: selfEval };
+      localAnswers.value = {
+        ...localAnswers.value,
+        [item.questionId]: {
+          ...existing,
+          subSelfEvals: nextSubEvals,
+          submitted: true,
+          answeredAt: Date.now(),
+        },
+      };
+    } else {
+      localAnswers.value = {
+        ...localAnswers.value,
+        [item.questionId]: {
+          ...existing,
+          selfEval,
+          submitted: true,
+          answeredAt: Date.now(),
+        },
+      };
+    }
+    scheduleProgressSave();
+    return;
+  }
   const updated = await examsStore.updateSelfEval(exam.value.id, {
     itemId: item.id,
     questionId: item.questionId,
+    ...(subQuestionId ? { subQuestionId } : {}),
     selfEval,
   });
   localAnswers.value = { ...(updated.answers ?? {}) };
@@ -622,6 +680,8 @@ onUnmounted(() => {
               @select-option="(lbl) => handleSelectOption(currentItem!, lbl)"
               @update-fill="(vals) => handleUpdateFill(currentItem!, vals)"
               @update-short="(txt) => handleUpdateShort(currentItem!, txt)"
+              @update-structured="(vals, subs) => handleUpdateStructured(currentItem!, vals, subs)"
+              @eval-sub-short="(subId, ev) => handleSelfEval(currentItem!, ev, subId)"
               @toggle-star="handleToggleStar(currentItem!)"
               @toggle-doubt="handleToggleDoubt(currentItem!)"
             />
@@ -645,6 +705,8 @@ onUnmounted(() => {
                 @select-option="(lbl) => handleSelectOption(it, lbl)"
                 @update-fill="(vals) => handleUpdateFill(it, vals)"
                 @update-short="(txt) => handleUpdateShort(it, txt)"
+                @update-structured="(vals, subs) => handleUpdateStructured(it, vals, subs)"
+                @eval-sub-short="(subId, ev) => handleSelfEval(it, ev, subId)"
                 @toggle-star="handleToggleStar(it)"
                 @toggle-doubt="handleToggleDoubt(it)"
               />
@@ -766,7 +828,11 @@ onUnmounted(() => {
           </header>
 
           <div class="flex-1 overflow-y-auto px-6 py-6">
-            <div v-if="viewStyle === 'single' && currentItem" class="mx-auto max-w-[820px] space-y-4">
+            <div
+              v-if="viewStyle === 'single' && currentItem"
+              class="mx-auto space-y-4 transition-all"
+              :class="currentItem.snapshot.type === 'composite' ? 'max-w-[1160px]' : 'max-w-[820px]'"
+            >
               <div class="flex items-center justify-between text-xs" style="color: var(--text-muted)">
                 <span>{{ currentItem.sectionTitle || `第 ${currentIndex + 1} 题` }}</span>
                 <span
@@ -788,6 +854,8 @@ onUnmounted(() => {
                 @select-option="(lbl) => handleSelectOption(currentItem!, lbl)"
                 @update-fill="(vals) => handleUpdateFill(currentItem!, vals)"
                 @update-short="(txt) => handleUpdateShort(currentItem!, txt)"
+                @update-structured="(vals, subs) => handleUpdateStructured(currentItem!, vals, subs)"
+                @eval-sub-short="(subId, ev) => handleSelfEval(currentItem!, ev, subId)"
                 @toggle-star="handleToggleStar(currentItem!)"
                 @toggle-doubt="handleToggleDoubt(currentItem!)"
               />
@@ -827,7 +895,11 @@ onUnmounted(() => {
               </div>
             </div>
 
-            <div v-else class="mx-auto max-w-[820px] space-y-5">
+            <div
+              v-else
+              class="mx-auto space-y-5"
+              :class="items.some((i) => i.snapshot.type === 'composite') ? 'max-w-[1160px]' : 'max-w-[820px]'"
+            >
               <div v-for="(it, idx) in items" :id="`exam-paper-q-${idx}`" :key="it.id" class="space-y-1.5">
                 <div class="flex items-center justify-between text-xs" style="color: var(--text-muted)">
                   <span>{{ it.sectionTitle || `第 ${idx + 1} 题` }}</span>
@@ -844,6 +916,8 @@ onUnmounted(() => {
                   @select-option="(lbl) => handleSelectOption(it, lbl)"
                   @update-fill="(vals) => handleUpdateFill(it, vals)"
                   @update-short="(txt) => handleUpdateShort(it, txt)"
+                  @update-structured="(vals, subs) => handleUpdateStructured(it, vals, subs)"
+                  @eval-sub-short="(subId, ev) => handleSelfEval(it, ev, subId)"
                   @toggle-star="handleToggleStar(it)"
                   @toggle-doubt="handleToggleDoubt(it)"
                 />
@@ -871,7 +945,10 @@ onUnmounted(() => {
 
     <!-- STATE 3: SUBMITTED SCORE REPORT -->
     <div v-else class="flex-1 overflow-y-auto px-4 py-5 sm:px-8 sm:py-7" data-testid="exam-report-view">
-      <div class="mx-auto max-w-4xl space-y-5">
+      <div
+        class="mx-auto space-y-5"
+        :class="visibleReportItems.some((i) => i.snapshot.type === 'composite') ? 'max-w-6xl' : 'max-w-4xl'"
+      >
         <div class="surface-card p-5 sm:p-7">
           <div class="flex flex-wrap items-start justify-between gap-4">
             <div class="flex items-center gap-3">
@@ -992,6 +1069,7 @@ onUnmounted(() => {
             :progress="questionsStore.getProgress(it.questionId)"
             :is-mobile="useMobileInterface"
             @eval-short="(_txt, ev) => handleSelfEval(it, ev)"
+            @eval-sub-short="(subId, ev) => handleSelfEval(it, ev, subId)"
             @toggle-star="handleToggleStar(it)"
             @toggle-doubt="handleToggleDoubt(it)"
           />

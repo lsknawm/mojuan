@@ -6,6 +6,7 @@ export interface HandlerContext {
   db: DatabaseSync;
   version: string;
   seedDir: string;
+  uploadDir: string;
   getPublicCounts: () => { publicBanks: number; publicQuestions: number };
   refreshPublicCounts: () => { publicBanks: number; publicQuestions: number };
 }

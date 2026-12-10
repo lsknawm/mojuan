@@ -236,9 +236,16 @@ const modeTabs: Array<{ key: PracticeMode; label: string }> = [
         </div>
       </header>
 
-      <!-- Scrollable Reading Area (760~820px max width centered) -->
+      <!-- Scrollable Reading Area (widened automatically for composite split-screen) -->
       <div class="flex-1 overflow-y-auto px-6 py-7">
-        <div class="mx-auto max-w-[780px] space-y-5">
+        <div
+          class="mx-auto space-y-5 transition-all"
+          :class="
+            session.viewStyle === 'single' && currentQ?.type === 'composite'
+              ? 'max-w-[1160px]'
+              : 'max-w-[780px]'
+          "
+        >
           <!-- Exam Report -->
           <ExamReportView
             v-if="isExamReport && sessionStore.examSummary"
@@ -266,6 +273,9 @@ const modeTabs: Array<{ key: PracticeMode; label: string }> = [
               @update-short="(txt) => engine.updateShortDraft(currentQ!, txt)"
               @eval-short="(txt, ev) => engine.evaluateShortAnswer(currentQ!, txt, ev)"
               @override-fill-correct="handleOverrideFillCorrect(currentQ!)"
+              @update-structured="(vals, subs) => engine.updateStructuredDraft(currentQ!, vals, subs)"
+              @submit-structured="(vals, subs) => engine.submitStructuredAnswer(currentQ!, vals, subs)"
+              @eval-sub-short="(subId, ev) => engine.evaluateSubShort(currentQ!, subId, ev)"
               @toggle-star="engine.toggleStar(currentQ!)"
               @toggle-doubt="engine.toggleDoubt(currentQ!)"
             />
@@ -366,6 +376,9 @@ const modeTabs: Array<{ key: PracticeMode; label: string }> = [
                 @update-short="(txt) => engine.updateShortDraft(q, txt)"
                 @eval-short="(txt, ev) => engine.evaluateShortAnswer(q, txt, ev)"
                 @override-fill-correct="handleOverrideFillCorrect(q)"
+                @update-structured="(vals, subs) => engine.updateStructuredDraft(q, vals, subs)"
+                @submit-structured="(vals, subs) => engine.submitStructuredAnswer(q, vals, subs)"
+                @eval-sub-short="(subId, ev) => engine.evaluateSubShort(q, subId, ev)"
                 @toggle-star="engine.toggleStar(q)"
                 @toggle-doubt="engine.toggleDoubt(q)"
               />

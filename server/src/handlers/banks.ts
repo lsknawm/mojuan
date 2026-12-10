@@ -1,8 +1,9 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { DatabaseSync } from 'node:sqlite';
-import type { BankVisibility, QuestionBank, UserProfile } from '@/types/models';
+import type { BankVisibility, Question, QuestionBank, UserProfile } from '@/types/models';
+import { summarizeAnalysisStatuses } from '@/utils/analysis';
 import { type AuthContext, newId } from '../auth';
-import { loadAccessibleBanks } from '../db';
+import { loadAccessibleBanks, loadAccessibleQuestions, loadUserProgressMap } from '../db';
 import { readJsonBody, writeError, writeJson } from '../httpUtils';
 import type { HandlerContext } from './context';
 
@@ -58,11 +59,26 @@ export function canEditBank(bank: QuestionBank, user: UserProfile): boolean {
 
 export function handleListBanks(
   ctx: HandlerContext,
-  _req: IncomingMessage,
+  req: IncomingMessage,
   res: ServerResponse,
   ac: AuthContext,
 ): void {
+  const url = new URL(req.url ?? '/', 'http://localhost');
+  const includeStats = url.searchParams.get('includeStats') === 'true';
   const banks = loadAccessibleBanks(ctx.db, ac.user.id);
+  if (includeStats) {
+    const { progressMap } = loadUserProgressMap(ctx.db, ac.user.id);
+    const questions = loadAccessibleQuestions(ctx.db, ac.user.id, progressMap);
+    const byBank = new Map<string, Question[]>();
+    for (const q of questions) {
+      const list = byBank.get(q.bankId);
+      if (list) list.push(q);
+      else byBank.set(q.bankId, [q]);
+    }
+    for (const bank of banks) {
+      bank.analysisStats = summarizeAnalysisStatuses(byBank.get(bank.id) ?? []);
+    }
+  }
   writeJson(res, 200, { banks });
 }
 

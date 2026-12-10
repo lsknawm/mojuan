@@ -2,6 +2,7 @@ import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 import { dbRepo } from '@/db/repository';
 import type {
+  AnalysisReviewState,
   AnswerRecord,
   ParsedQuestionDraft,
   PracticeMode,
@@ -11,6 +12,7 @@ import type {
   RelationKind,
   ResolvedRelation,
 } from '@/types/models';
+import { summarizeAnalysisStatuses } from '@/utils/analysis';
 import {
   addToWrongBook,
   applyProgressTransition,
@@ -183,8 +185,8 @@ export const useQuestionsStore = defineStore('questions', () => {
         : questions.value[idx].tags,
       updatedAt: Date.now(),
     };
-    await dbRepo.upsertQuestion(next);
-    questions.value[idx] = next;
+    const saved = await dbRepo.upsertQuestion(next);
+    questions.value[idx] = saved ?? next;
   }
 
   async function deleteQuestions(questionIds: string[]) {
@@ -537,6 +539,60 @@ export const useQuestionsStore = defineStore('questions', () => {
     return !hasTag;
   }
 
+  const analysisStats = computed(() => summarizeAnalysisStatuses(questions.value));
+
+  async function setQuestionAnalysisReview(
+    questionId: string,
+    review: AnalysisReviewState,
+    note?: string,
+  ) {
+    const res = await dbRepo.updateQuestionAnalysisStatus(questionId, { review, note });
+    const idx = questions.value.findIndex((q) => q.id === questionId);
+    if (idx !== -1) {
+      questions.value[idx] = {
+        ...questions.value[idx],
+        analysisReview: res.analysisReview,
+        analysisReviewNote: res.analysisReviewNote || undefined,
+        analysisUpdatedAt: res.analysisUpdatedAt,
+        updatedAt: res.analysisUpdatedAt,
+      };
+    }
+    return res;
+  }
+
+  async function batchSetQuestionAnalysisReview(
+    questionIds: string[],
+    review: AnalysisReviewState,
+    note?: string,
+  ): Promise<number> {
+    const editableIds = questionIds.filter((id) => canEditQuestion(questionMap.value.get(id)));
+    if (editableIds.length === 0) return 0;
+
+    const res = await dbRepo.batchUpdateQuestionAnalysisStatus({
+      questionIds: editableIds,
+      review,
+      note,
+    });
+    const updatedMap = new Map(
+      res.results
+        .filter((r) => r.status === 'updated')
+        .map((r) => [r.questionId, r]),
+    );
+    const now = Date.now();
+    questions.value = questions.value.map((q) => {
+      const hit = updatedMap.get(q.id);
+      if (!hit) return q;
+      return {
+        ...q,
+        analysisReview: hit.analysisReview ?? review,
+        analysisReviewNote: hit.analysisReviewNote || undefined,
+        analysisUpdatedAt: now,
+        updatedAt: now,
+      };
+    });
+    return res.updated;
+  }
+
   return {
     questions,
     progressMap,
@@ -548,6 +604,7 @@ export const useQuestionsStore = defineStore('questions', () => {
     unansweredQuestions,
     tagCounts,
     tagTree,
+    analysisStats,
     getTagTreeForQuestions,
     canEditQuestion,
     applyProgressBatch,
@@ -572,5 +629,7 @@ export const useQuestionsStore = defineStore('questions', () => {
     addTagsToQuestions,
     removeTagsFromQuestions,
     toggleQuestionTag,
+    setQuestionAnalysisReview,
+    batchSetQuestionAnalysisReview,
   };
 });

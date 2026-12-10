@@ -9,9 +9,12 @@ import type {
 import { type AuthContext, newId } from '../auth';
 import {
   normalizeTagSlice,
+  serializeQuestionExtra,
+  toSqlNull,
   upsertUserProgress,
   withTransaction,
 } from '../db';
+import { normalizeAnalysisReview } from '@/utils/analysis';
 import { readJsonBody, writeJson } from '../httpUtils';
 import type { HandlerContext } from './context';
 
@@ -152,8 +155,12 @@ export async function handleBackupImport(
         `SELECT b.visibility, b.owner_id FROM questions qs JOIN banks b ON b.id = qs.bank_id WHERE qs.id = ?`,
       );
       const upsertQStmt = ctx.db.prepare(
-        `INSERT INTO questions (id, bank_id, type, stem, options_json, answer_json, analysis, tags_json, difficulty, source, order_index, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO questions (
+           id, bank_id, type, stem, options_json, answer_json, analysis, tags_json,
+           difficulty, source, external_id, analysis_review, analysis_review_note, analysis_updated_at,
+           extra_json, order_index, created_at, updated_at
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            bank_id = excluded.bank_id,
            type = excluded.type,
@@ -164,6 +171,11 @@ export async function handleBackupImport(
            tags_json = excluded.tags_json,
            difficulty = excluded.difficulty,
            source = excluded.source,
+           external_id = COALESCE(excluded.external_id, questions.external_id),
+           analysis_review = excluded.analysis_review,
+           analysis_review_note = excluded.analysis_review_note,
+           analysis_updated_at = COALESCE(excluded.analysis_updated_at, questions.analysis_updated_at),
+           extra_json = excluded.extra_json,
            order_index = excluded.order_index,
            updated_at = excluded.updated_at`,
       );
@@ -193,6 +205,11 @@ export async function handleBackupImport(
         qMap.set(q.id, targetQId);
 
         const diff = q.difficulty >= 1 && q.difficulty <= 3 ? q.difficulty : 1;
+        const extId = q.externalId ? String(q.externalId).trim() || null : null;
+        const review = normalizeAnalysisReview(q.analysisReview);
+        const reviewNote = String(q.analysisReviewNote ?? '').trim();
+        const analysisUpdAt = toSqlNull(q.analysisUpdatedAt);
+
         upsertQStmt.run(
           targetQId,
           targetBankId,
@@ -204,6 +221,11 @@ export async function handleBackupImport(
           JSON.stringify(normalizeTagSlice(q.tags)),
           diff,
           q.source ?? '',
+          extId,
+          review,
+          reviewNote,
+          analysisUpdAt,
+          serializeQuestionExtra(q),
           q.orderIndex && q.orderIndex > 0 ? q.orderIndex : i,
           nonZero(q.createdAt, now),
           now,

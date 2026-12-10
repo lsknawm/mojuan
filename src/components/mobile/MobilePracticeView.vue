@@ -282,6 +282,9 @@ const modeTabs: Array<{ key: PracticeMode; label: string }> = [
           @update-short="(txt) => engine.updateShortDraft(currentQ!, txt)"
           @eval-short="(txt, ev) => engine.evaluateShortAnswer(currentQ!, txt, ev)"
           @override-fill-correct="handleOverrideFillCorrect(currentQ!)"
+          @update-structured="(vals, subs) => engine.updateStructuredDraft(currentQ!, vals, subs)"
+          @submit-structured="(vals, subs) => engine.submitStructuredAnswer(currentQ!, vals, subs)"
+          @eval-sub-short="(subId, ev) => engine.evaluateSubShort(currentQ!, subId, ev)"
           @toggle-star="engine.toggleStar(currentQ!)"
           @toggle-doubt="engine.toggleDoubt(currentQ!)"
         />
@@ -343,6 +346,9 @@ const modeTabs: Array<{ key: PracticeMode; label: string }> = [
               @update-short="(txt) => engine.updateShortDraft(q, txt)"
               @eval-short="(txt, ev) => engine.evaluateShortAnswer(q, txt, ev)"
               @override-fill-correct="handleOverrideFillCorrect(q)"
+              @update-structured="(vals, subs) => engine.updateStructuredDraft(q, vals, subs)"
+              @submit-structured="(vals, subs) => engine.submitStructuredAnswer(q, vals, subs)"
+              @eval-sub-short="(subId, ev) => engine.evaluateSubShort(q, subId, ev)"
               @toggle-star="engine.toggleStar(q)"
               @toggle-doubt="engine.toggleDoubt(q)"
             />

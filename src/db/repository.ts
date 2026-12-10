@@ -2,14 +2,21 @@ import { hasAuthToken } from '@/api/client';
 import { remoteRepo } from '@/api/remoteRepo';
 import { db, DEFAULT_SETTINGS } from './database';
 import type {
+  AnalysisReviewState,
   AnswerRecord,
   AppSettings,
+  EffectiveAnalysisStatus,
   PracticeSession,
   Question,
   QuestionBank,
   QuestionProgress,
   QuestionRelation,
 } from '@/types/models';
+import {
+  isAnalysisMissingStatus,
+  normalizeAnalysisReview,
+  resolveEffectiveAnalysisStatus,
+} from '@/utils/analysis';
 import type { ParsedImportBundle } from '@/utils/backup';
 import { createId } from '@/utils/id';
 
@@ -167,6 +174,129 @@ export const dbRepo = {
         );
       }
     });
+  },
+
+  async updateQuestionAnalysisStatus(
+    questionId: string,
+    payload: { review: AnalysisReviewState; note?: string },
+  ): Promise<{
+    questionId: string;
+    analysisReview: AnalysisReviewState;
+    analysisReviewNote: string;
+    analysisStatus: EffectiveAnalysisStatus;
+    needsAnalysis: boolean;
+    analysisUpdatedAt: number;
+  }> {
+    if (hasAuthToken()) {
+      return remoteRepo.updateQuestionAnalysisStatus(questionId, payload);
+    }
+    const q = await db.questions.get(questionId);
+    if (!q) {
+      throw new Error('题目不存在');
+    }
+    const nextReview = normalizeAnalysisReview(payload.review);
+    const nextNote =
+      payload.note !== undefined
+        ? String(payload.note ?? '').trim()
+        : nextReview === 'rejected'
+          ? (q.analysisReviewNote ?? '')
+          : '';
+    const now = Date.now();
+    const updated: Question = {
+      ...q,
+      analysisReview: nextReview,
+      analysisReviewNote: nextNote || undefined,
+      analysisUpdatedAt: now,
+      updatedAt: now,
+    };
+    await db.questions.put(toPlain(updated));
+    const analysisStatus = resolveEffectiveAnalysisStatus(updated.analysis, nextReview);
+    return {
+      questionId,
+      analysisReview: nextReview,
+      analysisReviewNote: nextNote,
+      analysisStatus,
+      needsAnalysis: isAnalysisMissingStatus(analysisStatus),
+      analysisUpdatedAt: now,
+    };
+  },
+
+  async batchUpdateQuestionAnalysisStatus(payload: {
+    questionIds: string[];
+    review: AnalysisReviewState;
+    note?: string;
+  }): Promise<{
+    updated: number;
+    failed: number;
+    results: Array<{
+      questionId: string;
+      status: string;
+      analysisReview?: AnalysisReviewState;
+      analysisReviewNote?: string;
+      analysisStatus?: EffectiveAnalysisStatus;
+      needsAnalysis?: boolean;
+      error?: string;
+    }>;
+  }> {
+    if (hasAuthToken()) {
+      return remoteRepo.batchUpdateQuestionAnalysisStatus(payload);
+    }
+    const nextReview = normalizeAnalysisReview(payload.review);
+    const now = Date.now();
+    const results: Array<{
+      questionId: string;
+      status: string;
+      analysisReview?: AnalysisReviewState;
+      analysisReviewNote?: string;
+      analysisStatus?: EffectiveAnalysisStatus;
+      needsAnalysis?: boolean;
+      error?: string;
+    }> = [];
+    let updated = 0;
+    let failed = 0;
+
+    await db.transaction('rw', [db.questions], async () => {
+      const existingList = await db.questions.bulkGet(payload.questionIds);
+      const toPut: Question[] = [];
+      for (let i = 0; i < payload.questionIds.length; i++) {
+        const qId = payload.questionIds[i];
+        const q = existingList[i];
+        if (!q) {
+          failed += 1;
+          results.push({ questionId: qId, status: 'not_found', error: '题目不存在' });
+          continue;
+        }
+        const nextNote =
+          payload.note !== undefined
+            ? String(payload.note ?? '').trim()
+            : nextReview === 'rejected'
+              ? (q.analysisReviewNote ?? '')
+              : '';
+        const nextQ: Question = {
+          ...q,
+          analysisReview: nextReview,
+          analysisReviewNote: nextNote || undefined,
+          analysisUpdatedAt: now,
+          updatedAt: now,
+        };
+        toPut.push(nextQ);
+        const analysisStatus = resolveEffectiveAnalysisStatus(nextQ.analysis, nextReview);
+        updated += 1;
+        results.push({
+          questionId: qId,
+          status: 'updated',
+          analysisReview: nextReview,
+          analysisReviewNote: nextNote,
+          analysisStatus,
+          needsAnalysis: isAnalysisMissingStatus(analysisStatus),
+        });
+      }
+      if (toPut.length > 0) {
+        await db.questions.bulkPut(toPlain(toPut));
+      }
+    });
+
+    return { updated, failed, results };
   },
 
   async upsertProgress(progress: QuestionProgress) {

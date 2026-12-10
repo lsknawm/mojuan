@@ -1,4 +1,31 @@
-export type QuestionType = 'single' | 'multiple' | 'judge' | 'fill' | 'short';
+export type QuestionType =
+  | 'single'
+  | 'multiple'
+  | 'judge'
+  | 'fill'
+  | 'short'
+  | 'matching'
+  | 'ordering'
+  | 'composite';
+
+export type SubQuestionType = 'single' | 'multiple' | 'judge' | 'fill' | 'short';
+
+export interface CompositeSubQuestion {
+  id: string;
+  label?: string;
+  type: SubQuestionType;
+  stem: string;
+  options: QuestionOption[];
+  answer: string | string[];
+  analysis?: string;
+}
+
+export interface QuestionExtraFields {
+  audioUrl?: string;
+  matchingPrompts?: QuestionOption[];
+  matchingUnique?: boolean;
+  subQuestions?: CompositeSubQuestion[];
+}
 
 export type ShortSelfEval = 'mastered' | 'fuzzy' | 'unmastered';
 
@@ -54,6 +81,26 @@ export interface ApiTokenItem {
 
 export type BankVisibility = 'public' | 'private';
 
+export type AnalysisReviewState = 'auto' | 'verified' | 'rejected';
+
+export type EffectiveAnalysisStatus =
+  | 'empty'
+  | 'stub_only'
+  | 'rejected'
+  | 'has_analysis'
+  | 'verified';
+
+export interface AnalysisStats {
+  total: number;
+  done: number;
+  missing: number;
+  empty: number;
+  stubOnly: number;
+  rejected: number;
+  hasAnalysis: number;
+  verified: number;
+}
+
 export interface QuestionBank {
   id: string;
   visibility?: BankVisibility;
@@ -65,6 +112,7 @@ export interface QuestionBank {
   color: string;
   createdAt: number;
   updatedAt: number;
+  analysisStats?: AnalysisStats;
 }
 
 export interface BankStats {
@@ -79,7 +127,7 @@ export interface BankStats {
   progressPercent: number;
 }
 
-export interface Question {
+export interface Question extends QuestionExtraFields {
   id: string;
   bankId: string;
   type: QuestionType;
@@ -91,6 +139,10 @@ export interface Question {
   baseTags?: string[];
   difficulty: 1 | 2 | 3;
   source?: string;
+  externalId?: string;
+  analysisReview?: AnalysisReviewState;
+  analysisReviewNote?: string;
+  analysisUpdatedAt?: number;
   orderIndex: number;
   createdAt: number;
   updatedAt: number;
@@ -152,6 +204,9 @@ export interface SessionAnswerState {
   submitted: boolean;
   isCorrect?: boolean;
   selfEval?: ShortSelfEval;
+  subSelfEvals?: Record<string, ShortSelfEval>;
+  scoreRatio?: number;
+  itemResults?: boolean[];
   revealedAnalysis?: boolean;
   answeredAt?: number;
   pointsEarned?: number;
@@ -332,3 +387,93 @@ export interface WeaknessReport {
   weakTags: WeakTagStat[];
   weakQuestions: WeakQuestionItem[];
 }
+
+export interface PushContentWarning {
+  code: string;
+  field:
+    | 'stem'
+    | 'options'
+    | 'answer'
+    | 'analysis'
+    | 'matchingPrompts'
+    | 'subQuestions'
+    | 'audioUrl';
+  message: string;
+}
+
+export type InboxItemStatus = 'pending' | 'approved' | 'rejected';
+
+export type InboxBatchStatus = 'pending' | 'partial' | 'approved' | 'rejected';
+
+export interface InboxItem extends QuestionExtraFields {
+  id: string;
+  batchId: string;
+  userId: string;
+  externalId?: string;
+  type: QuestionType;
+  stem: string;
+  options: QuestionOption[];
+  answer: string | string[];
+  analysis: string;
+  tags: string[];
+  difficulty: 1 | 2 | 3;
+  source?: string;
+  analysisReview: AnalysisReviewState;
+  analysisReviewNote?: string;
+  analysisStatus: EffectiveAnalysisStatus;
+  needsAnalysis: boolean;
+  warnings: PushContentWarning[];
+  status: InboxItemStatus;
+  targetBankId?: string;
+  importedQuestionId?: string;
+  reviewNote?: string;
+  orderIndex: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface InboxBatch {
+  id: string;
+  userId: string;
+  title: string;
+  sourceLabel: string;
+  suggestedBankId?: string;
+  suggestedBankName: string;
+  suggestedBankCategory: string;
+  suggestedBankDescription: string;
+  suggestedBankColor: string;
+  visibility: BankVisibility;
+  defaultTags: string[];
+  status: InboxBatchStatus;
+  pendingCount: number;
+  approvedCount: number;
+  rejectedCount: number;
+  warningCount: number;
+  createdAt: number;
+  updatedAt: number;
+  items: InboxItem[];
+}
+
+export interface UploadedImageResult {
+  id: string;
+  fileName: string;
+  url: string;
+  absoluteUrl: string;
+  markdown: string;
+  mimeType: string;
+  size: number;
+  sha256: string;
+  deduplicated: boolean;
+}
+
+export interface UploadedAudioResult {
+  id: string;
+  fileName: string;
+  url: string;
+  absoluteUrl: string;
+  mimeType: string;
+  size: number;
+  sha256: string;
+  deduplicated: boolean;
+}
+

@@ -3,14 +3,17 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type {
   AppSettings,
+  CompositeSubQuestion,
   Question,
   QuestionBank,
+  QuestionExtraFields,
   QuestionOption,
   QuestionProgress,
   QuestionProgressStatus,
   QuestionRelation,
   ShortSelfEval,
 } from '@/types/models';
+import { normalizeAnalysisReview } from '@/utils/analysis';
 import { normalizeTagPath } from '@/utils/tags';
 
 export function toSqlBool(val: unknown): number {
@@ -157,6 +160,11 @@ export function ensureSchema(db: DatabaseSync): void {
       tags_json TEXT NOT NULL DEFAULT '[]',
       difficulty INTEGER NOT NULL DEFAULT 1,
       source TEXT NOT NULL DEFAULT '',
+      external_id TEXT,
+      analysis_review TEXT NOT NULL DEFAULT 'auto',
+      analysis_review_note TEXT NOT NULL DEFAULT '',
+      analysis_updated_at INTEGER,
+      extra_json TEXT,
       order_index INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL
@@ -261,11 +269,115 @@ export function ensureSchema(db: DatabaseSync): void {
       snapshot_json TEXT NOT NULL
     );`,
     `CREATE INDEX IF NOT EXISTS idx_exam_items_exam_order ON exam_items(exam_id, order_index);`,
+    `CREATE TABLE IF NOT EXISTS uploaded_images (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      file_name TEXT NOT NULL,
+      orig_name TEXT NOT NULL DEFAULT '',
+      mime_type TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL,
+      sha256 TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );`,
+    `CREATE INDEX IF NOT EXISTS idx_uploaded_images_sha ON uploaded_images(sha256);`,
+    `CREATE INDEX IF NOT EXISTS idx_uploaded_images_user ON uploaded_images(user_id, created_at DESC);`,
+    `CREATE TABLE IF NOT EXISTS uploaded_audio (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      file_name TEXT NOT NULL,
+      orig_name TEXT NOT NULL DEFAULT '',
+      mime_type TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL,
+      sha256 TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );`,
+    `CREATE INDEX IF NOT EXISTS idx_uploaded_audio_sha ON uploaded_audio(sha256);`,
+    `CREATE INDEX IF NOT EXISTS idx_uploaded_audio_user ON uploaded_audio(user_id, created_at DESC);`,
+    `CREATE TABLE IF NOT EXISTS inbox_batches (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      source_label TEXT NOT NULL DEFAULT '外部 AI 推送',
+      suggested_bank_id TEXT,
+      suggested_bank_name TEXT NOT NULL DEFAULT 'Task 导入题库',
+      suggested_bank_category TEXT NOT NULL DEFAULT '外部导入',
+      suggested_bank_description TEXT NOT NULL DEFAULT '',
+      suggested_bank_color TEXT NOT NULL DEFAULT '#2563EB',
+      visibility TEXT NOT NULL DEFAULT 'private' CHECK(visibility IN ('public', 'private')),
+      default_tags_json TEXT NOT NULL DEFAULT '[]',
+      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'partial', 'approved', 'rejected')),
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );`,
+    `CREATE INDEX IF NOT EXISTS idx_inbox_batches_user ON inbox_batches(user_id, status, created_at DESC);`,
+    `CREATE TABLE IF NOT EXISTS inbox_items (
+      id TEXT PRIMARY KEY,
+      batch_id TEXT NOT NULL REFERENCES inbox_batches(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      external_id TEXT,
+      type TEXT NOT NULL,
+      stem TEXT NOT NULL,
+      options_json TEXT NOT NULL DEFAULT '[]',
+      answer_json TEXT NOT NULL DEFAULT '""',
+      analysis TEXT NOT NULL DEFAULT '',
+      tags_json TEXT NOT NULL DEFAULT '[]',
+      difficulty INTEGER NOT NULL DEFAULT 1,
+      source TEXT NOT NULL DEFAULT '',
+      analysis_review TEXT NOT NULL DEFAULT 'auto',
+      analysis_review_note TEXT NOT NULL DEFAULT '',
+      extra_json TEXT,
+      warnings_json TEXT NOT NULL DEFAULT '[]',
+      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'approved', 'rejected')),
+      target_bank_id TEXT,
+      imported_question_id TEXT,
+      review_note TEXT NOT NULL DEFAULT '',
+      order_index INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );`,
+    `CREATE INDEX IF NOT EXISTS idx_inbox_items_batch ON inbox_items(batch_id, order_index, created_at);`,
+    `CREATE INDEX IF NOT EXISTS idx_inbox_items_user_status ON inbox_items(user_id, status, created_at);`,
   ];
 
   for (const stmt of stmts) {
     db.exec(stmt);
   }
+
+  const qCols = new Set(
+    (db.prepare(`PRAGMA table_info(questions)`).all() as Array<{ name: string }>).map(
+      (c) => c.name,
+    ),
+  );
+  if (!qCols.has('external_id')) {
+    db.exec(`ALTER TABLE questions ADD COLUMN external_id TEXT`);
+  }
+  if (!qCols.has('analysis_review')) {
+    db.exec(`ALTER TABLE questions ADD COLUMN analysis_review TEXT NOT NULL DEFAULT 'auto'`);
+  }
+  if (!qCols.has('analysis_review_note')) {
+    db.exec(`ALTER TABLE questions ADD COLUMN analysis_review_note TEXT NOT NULL DEFAULT ''`);
+  }
+  if (!qCols.has('analysis_updated_at')) {
+    db.exec(`ALTER TABLE questions ADD COLUMN analysis_updated_at INTEGER`);
+  }
+  if (!qCols.has('extra_json')) {
+    db.exec(`ALTER TABLE questions ADD COLUMN extra_json TEXT`);
+  }
+
+  const inboxCols = new Set(
+    (db.prepare(`PRAGMA table_info(inbox_items)`).all() as Array<{ name: string }>).map(
+      (c) => c.name,
+    ),
+  );
+  if (!inboxCols.has('extra_json')) {
+    db.exec(`ALTER TABLE inbox_items ADD COLUMN extra_json TEXT`);
+  }
+
+  db.exec(
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_questions_bank_external
+     ON questions(bank_id, external_id)
+     WHERE external_id IS NOT NULL AND external_id != ''`,
+  );
 }
 
 interface SeedCatalog {
@@ -655,6 +767,62 @@ export function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T
   }
 }
 
+export function serializeQuestionExtra(
+  fields?: Partial<QuestionExtraFields> | null,
+): string | null {
+  if (!fields) return null;
+  const extra: QuestionExtraFields = {};
+  if (typeof fields.audioUrl === 'string' && fields.audioUrl.trim()) {
+    extra.audioUrl = fields.audioUrl.trim();
+  }
+  if (Array.isArray(fields.matchingPrompts) && fields.matchingPrompts.length > 0) {
+    extra.matchingPrompts = fields.matchingPrompts;
+  }
+  if (fields.matchingUnique === true) {
+    extra.matchingUnique = true;
+  }
+  if (Array.isArray(fields.subQuestions) && fields.subQuestions.length > 0) {
+    extra.subQuestions = fields.subQuestions;
+  }
+  return Object.keys(extra).length > 0 ? JSON.stringify(extra) : null;
+}
+
+export function applyQuestionExtra<T extends Partial<QuestionExtraFields>>(
+  target: T,
+  extraJson: string | null | undefined,
+): T {
+  if (!extraJson) return target;
+  const parsed = safeJsonParse<QuestionExtraFields | null>(extraJson, null);
+  if (!parsed || typeof parsed !== 'object') return target;
+  if (typeof parsed.audioUrl === 'string' && parsed.audioUrl.trim()) {
+    target.audioUrl = parsed.audioUrl.trim();
+  }
+  if (Array.isArray(parsed.matchingPrompts) && parsed.matchingPrompts.length > 0) {
+    target.matchingPrompts = parsed.matchingPrompts
+      .filter((p) => p && typeof p.label === 'string')
+      .map((p) => ({ label: String(p.label), content: String(p.content ?? '') }));
+  }
+  if (typeof parsed.matchingUnique === 'boolean') {
+    target.matchingUnique = parsed.matchingUnique;
+  }
+  if (Array.isArray(parsed.subQuestions) && parsed.subQuestions.length > 0) {
+    target.subQuestions = parsed.subQuestions
+      .filter((sq) => sq && typeof sq.id === 'string')
+      .map((sq): CompositeSubQuestion => ({
+        id: String(sq.id),
+        ...(sq.label ? { label: String(sq.label) } : {}),
+        type: sq.type,
+        stem: String(sq.stem ?? ''),
+        options: Array.isArray(sq.options)
+          ? sq.options.map((o) => ({ label: String(o.label ?? ''), content: String(o.content ?? '') }))
+          : [],
+        answer: sq.answer ?? '',
+        ...(sq.analysis ? { analysis: String(sq.analysis) } : {}),
+      }));
+  }
+  return target;
+}
+
 export function loadAccessibleQuestions(
   db: DatabaseSync,
   userId: string,
@@ -663,8 +831,9 @@ export function loadAccessibleQuestions(
   const rows = db
     .prepare(
       `SELECT q.id, q.bank_id, q.type, q.stem, q.options_json, q.answer_json,
-              q.analysis, q.tags_json, q.difficulty, q.source, q.order_index,
-              q.created_at, q.updated_at
+              q.analysis, q.tags_json, q.difficulty, q.source,
+              q.external_id, q.analysis_review, q.analysis_review_note, q.analysis_updated_at,
+              q.extra_json, q.order_index, q.created_at, q.updated_at
        FROM questions q
        JOIN banks b ON b.id = q.bank_id
        WHERE b.visibility = 'public' OR b.owner_id = ?
@@ -681,6 +850,11 @@ export function loadAccessibleQuestions(
     tags_json: string;
     difficulty: number;
     source: string;
+    external_id: string | null;
+    analysis_review: string | null;
+    analysis_review_note: string | null;
+    analysis_updated_at: number | null;
+    extra_json: string | null;
     order_index: number;
     created_at: number;
     updated_at: number;
@@ -710,11 +884,18 @@ export function loadAccessibleQuestions(
       tags,
       baseTags,
       difficulty,
+      analysisReview: normalizeAnalysisReview(row.analysis_review),
       orderIndex: Number(row.order_index ?? 0),
       createdAt: Number(row.created_at),
       updatedAt: Number(row.updated_at),
     };
     if (row.source) q.source = row.source;
+    if (row.external_id) q.externalId = row.external_id;
+    if (row.analysis_review_note) q.analysisReviewNote = row.analysis_review_note;
+    if (row.analysis_updated_at !== null && row.analysis_updated_at !== undefined) {
+      q.analysisUpdatedAt = Number(row.analysis_updated_at);
+    }
+    applyQuestionExtra(q, row.extra_json);
     return q;
   });
 }
@@ -831,3 +1012,13 @@ export function upsertUserProgress(
     lastAnsAtPtr,
   );
 }
+
+export function countPendingInboxItems(db: DatabaseSync, userId: string): number {
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt FROM inbox_items WHERE user_id = ? AND status = 'pending'`,
+    )
+    .get(userId) as { cnt: number } | undefined;
+  return Number(row?.cnt ?? 0);
+}
+
