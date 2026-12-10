@@ -1,0 +1,13 @@
+[Unit]
+Description=MoJuan KaoShiBao TypeScript API Server (Node.js 22)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/quiz-apps/kaoshibao-api
+ExecStart=/usr/local/bin/node --no-warnings=ExperimentalWarning /opt/quiz-apps/kaoshibao-api/mojuan-api.mjs --addr 127.0.0.1:3101 --db /opt/quiz-apps/kaoshibao-data/mojuan.db --seed-dir /opt/quiz-apps/kaoshibao/seed
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

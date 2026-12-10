@@ -1,0 +1,244 @@
+.rich-content {
+  color: var(--text-primary);
+  word-break: normal;
+  overflow-wrap: break-word;
+}
+
+.rich-content > :first-child {
+  margin-top: 0;
+}
+
+.rich-content > :last-child {
+  margin-bottom: 0;
+}
+
+.rich-content p {
+  margin: 0.55em 0;
+}
+
+.rich-content h1,
+.rich-content h2,
+.rich-content h3,
+.rich-content h4 {
+  margin: 0.9em 0 0.45em;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.4;
+}
+
+.rich-content h1 {
+  font-size: 1.18em;
+}
+.rich-content h2 {
+  font-size: 1.1em;
+}
+.rich-content h3 {
+  font-size: 1.02em;
+}
+
+.rich-content ul,
+.rich-content ol {
+  margin: 0.5em 0;
+  padding-left: 1.35em;
+}
+
+.rich-content ul {
+  list-style-type: disc;
+}
+
+.rich-content ul ul {
+  list-style-type: circle;
+}
+
+.rich-content ol {
+  list-style-type: decimal;
+}
+
+.rich-content li {
+  margin: 0.28em 0;
+}
+
+.rich-content blockquote {
+  margin: 0.7em 0;
+  padding: 0.45em 0.9em;
+  border-left: 3px solid var(--accent);
+  background-color: var(--bg-subtle);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  color: var(--text-secondary);
+}
+
+.rich-content hr {
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+  margin: 0.9em 0;
+}
+
+.rich-content a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.rich-content table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  margin: 0.75em 0;
+  font-size: 0.92em;
+}
+
+.rich-content th,
+.rich-content td {
+  border: 1px solid var(--border-subtle);
+  padding: 6px 10px;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.rich-content th {
+  background-color: var(--bg-subtle);
+  font-weight: 600;
+}
+
+/* Inline code */
+.rich-content :not(pre) > code {
+  font-family: var(--font-mono);
+  font-size: 0.87em;
+  padding: 0.14em 0.38em;
+  border-radius: 4px;
+  background-color: var(--code-inline-bg);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+}
+
+/* Fenced code blocks */
+.rich-content pre {
+  margin: 0.75em 0;
+  padding: 0.85em 1em;
+  border-radius: var(--radius-md);
+  background-color: var(--code-bg);
+  border: 1px solid var(--code-border);
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  line-height: 1.6;
+  color: var(--code-text);
+  max-width: 100%;
+}
+
+.rich-content pre code {
+  font-family: inherit;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  white-space: pre;
+}
+
+/* Prism tokens */
+.token.comment,
+.token.prolog,
+.token.doctype,
+.token.cdata {
+  color: var(--prism-comment);
+  font-style: italic;
+}
+
+.token.punctuation {
+  color: var(--prism-punctuation);
+}
+
+.token.property,
+.token.tag,
+.token.boolean,
+.token.number,
+.token.constant,
+.token.symbol,
+.token.deleted {
+  color: var(--prism-number);
+}
+
+.token.selector,
+.token.attr-name,
+.token.string,
+.token.char,
+.token.builtin,
+.token.inserted {
+  color: var(--prism-string);
+}
+
+.token.operator,
+.token.entity,
+.token.url {
+  color: var(--prism-operator);
+}
+
+.token.atrule,
+.token.attr-value,
+.token.keyword {
+  color: var(--prism-keyword);
+}
+
+.token.function,
+.token.class-name {
+  color: var(--prism-function);
+}
+
+/* KaTeX containment */
+.rich-content .katex {
+  font-size: 1.04em;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.rich-content .katex-display {
+  margin: 0.75em 0;
+  padding: 0.45em 0.1em;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  max-width: 100%;
+}
+
+.rich-content .katex-display > .katex {
+  text-align: left;
+  white-space: nowrap;
+}
+
+/* Compact 2-line rich preview for tables, cards, and relation lists */
+.rich-content-compact {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.55;
+}
+
+.rich-content-compact p {
+  display: inline;
+  margin: 0;
+}
+
+.rich-content-compact .katex {
+  font-size: 0.96em;
+}
+
+/* Images inside questions & analyses */
+.rich-content img {
+  display: inline-block;
+  max-width: 100%;
+  max-height: 360px;
+  object-fit: contain;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-surface);
+  padding: 4px;
+  margin: 0.45em 0;
+  cursor: zoom-in;
+  transition: transform 150ms ease, border-color 150ms ease;
+}
+
+.rich-content img:hover {
+  border-color: var(--accent);
+}

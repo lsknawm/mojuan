@@ -1,0 +1,297 @@
+import { hasAuthToken } from '@/api/client';
+import { remoteRepo } from '@/api/remoteRepo';
+import { db, DEFAULT_SETTINGS } from './database';
+import type {
+  AnswerRecord,
+  AppSettings,
+  PracticeSession,
+  Question,
+  QuestionBank,
+  QuestionProgress,
+  QuestionRelation,
+} from '@/types/models';
+import type { ParsedImportBundle } from '@/utils/backup';
+import { createId } from '@/utils/id';
+
+export function toPlain<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+export const dbRepo = {
+  async readLegacyLocalData() {
+    const [banks, questions, progress, relations, sessions, settingsRow] = await Promise.all([
+      db.banks.orderBy('createdAt').toArray(),
+      db.questions.orderBy('orderIndex').toArray(),
+      db.progress.toArray(),
+      db.relations.toArray(),
+      db.sessions.orderBy('updatedAt').reverse().toArray(),
+      db.settings.get('default'),
+    ]);
+    return {
+      banks,
+      questions,
+      progress,
+      relations,
+      sessions,
+      settings: settingsRow ? { ...DEFAULT_SETTINGS, ...settingsRow } : { ...DEFAULT_SETTINGS },
+    };
+  },
+
+  async loadAllState() {
+    if (hasAuthToken()) {
+      return remoteRepo.loadAllState();
+    }
+    return this.readLegacyLocalData();
+  },
+
+  async saveSettings(settings: AppSettings) {
+    if (hasAuthToken()) {
+      await remoteRepo.saveSettings(settings);
+      return;
+    }
+    await db.settings.put(toPlain(settings));
+  },
+
+  async upsertBank(bank: QuestionBank) {
+    if (hasAuthToken()) {
+      return remoteRepo.upsertBank(bank);
+    }
+    await db.banks.put(toPlain(bank));
+    return bank;
+  },
+
+  async deleteBankCascade(bankId: string) {
+    if (hasAuthToken()) {
+      await remoteRepo.deleteBankCascade(bankId);
+      return;
+    }
+    await db.transaction(
+      'rw',
+      [db.banks, db.questions, db.progress, db.records, db.relations, db.sessions],
+      async () => {
+        const qs = await db.questions.where('bankId').equals(bankId).toArray();
+        const qIds = new Set(qs.map((q) => q.id));
+
+        await db.banks.delete(bankId);
+        await db.questions.where('bankId').equals(bankId).delete();
+        await db.progress.where('bankId').equals(bankId).delete();
+        await db.records.where('bankId').equals(bankId).delete();
+        await db.sessions.where('bankId').equals(bankId).delete();
+
+        if (qIds.size > 0) {
+          const allRels = await db.relations.toArray();
+          const toDeleteIds = allRels
+            .filter((r) => qIds.has(r.sourceId) || qIds.has(r.targetId))
+            .map((r) => r.id);
+          if (toDeleteIds.length > 0) {
+            await db.relations.bulkDelete(toDeleteIds);
+          }
+        }
+      },
+    );
+  },
+
+  async upsertQuestion(question: Question) {
+    if (hasAuthToken()) {
+      return remoteRepo.upsertQuestion(question);
+    }
+    await db.questions.put(toPlain(question));
+    return question;
+  },
+
+  async bulkUpsertQuestions(questions: Question[]) {
+    if (questions.length === 0) return;
+    if (hasAuthToken()) {
+      await remoteRepo.bulkUpsertQuestions(questions);
+      return;
+    }
+    await db.questions.bulkPut(toPlain(questions));
+  },
+
+  async deleteQuestionsCascade(questionIds: string[]) {
+    if (questionIds.length === 0) return;
+    if (hasAuthToken()) {
+      await remoteRepo.deleteQuestionsCascade(questionIds);
+      return;
+    }
+    const idSet = new Set(questionIds);
+    await db.transaction(
+      'rw',
+      [db.questions, db.progress, db.records, db.relations],
+      async () => {
+        await db.questions.bulkDelete(questionIds);
+        await db.progress.bulkDelete(questionIds);
+
+        const records = await db.records.where('questionId').anyOf(questionIds).toArray();
+        if (records.length > 0) {
+          await db.records.bulkDelete(records.map((r) => r.id));
+        }
+
+        const rels = await db.relations.toArray();
+        const relIds = rels
+          .filter((r) => idSet.has(r.sourceId) || idSet.has(r.targetId))
+          .map((r) => r.id);
+        if (relIds.length > 0) {
+          await db.relations.bulkDelete(relIds);
+        }
+      },
+    );
+  },
+
+  async migrateQuestionsToBank(questionIds: string[], targetBankId: string) {
+    if (questionIds.length === 0) return;
+    if (hasAuthToken()) {
+      await remoteRepo.migrateQuestionsToBank(questionIds, targetBankId);
+      return;
+    }
+    const now = Date.now();
+    await db.transaction('rw', [db.questions, db.progress, db.records], async () => {
+      const existing = await db.questions.bulkGet(questionIds);
+      const updatedQuestions = existing
+        .filter((q): q is Question => Boolean(q))
+        .map((q) => ({ ...q, bankId: targetBankId, updatedAt: now }));
+      await db.questions.bulkPut(toPlain(updatedQuestions));
+
+      const progRows = await db.progress.bulkGet(questionIds);
+      const updatedProg = progRows
+        .filter((p): p is QuestionProgress => Boolean(p))
+        .map((p) => ({ ...p, bankId: targetBankId }));
+      if (updatedProg.length > 0) {
+        await db.progress.bulkPut(toPlain(updatedProg));
+      }
+
+      const recRows = await db.records.where('questionId').anyOf(questionIds).toArray();
+      if (recRows.length > 0) {
+        await db.records.bulkPut(
+          toPlain(recRows.map((r) => ({ ...r, bankId: targetBankId }))),
+        );
+      }
+    });
+  },
+
+  async upsertProgress(progress: QuestionProgress) {
+    if (hasAuthToken()) {
+      await remoteRepo.upsertProgress(progress);
+      return;
+    }
+    await db.progress.put(toPlain(progress));
+  },
+
+  async appendRecord(record: AnswerRecord) {
+    if (hasAuthToken()) {
+      await remoteRepo.appendRecord(record);
+      return;
+    }
+    await db.records.put(toPlain(record));
+  },
+
+  async upsertRelation(relation: QuestionRelation) {
+    if (hasAuthToken()) {
+      await remoteRepo.upsertRelation(relation);
+      return;
+    }
+    await db.relations.put(toPlain(relation));
+  },
+
+  async deleteRelation(relationId: string) {
+    if (hasAuthToken()) {
+      await remoteRepo.deleteRelation(relationId);
+      return;
+    }
+    await db.relations.delete(relationId);
+  },
+
+  async upsertSession(session: PracticeSession) {
+    if (hasAuthToken()) {
+      await remoteRepo.upsertSession(session);
+      return;
+    }
+    await db.sessions.put(toPlain(session));
+  },
+
+  async deleteSession(sessionId: string) {
+    if (hasAuthToken()) {
+      await remoteRepo.deleteSession(sessionId);
+      return;
+    }
+    await db.sessions.delete(sessionId);
+  },
+
+  async importBundle(bundle: ParsedImportBundle, mode: 'merge' | 'replace' = 'merge') {
+    if (hasAuthToken()) {
+      return remoteRepo.importBundle(bundle, mode);
+    }
+    await db.transaction(
+      'rw',
+      [db.banks, db.questions, db.progress, db.relations, db.records, db.sessions, db.settings],
+      async () => {
+        if (mode === 'replace') {
+          await Promise.all([
+            db.banks.clear(),
+            db.questions.clear(),
+            db.progress.clear(),
+            db.relations.clear(),
+            db.records.clear(),
+            db.sessions.clear(),
+          ]);
+        }
+
+        const existingBankIds = new Set((await db.banks.toArray()).map((b) => b.id));
+        const bankIdMap = new Map<string, string>();
+        const qIdMap = new Map<string, string>();
+
+        const banksToWrite: QuestionBank[] = [];
+        for (const b of bundle.banks) {
+          if (mode === 'merge' && bundle.scope === 'bank' && existingBankIds.has(b.id)) {
+            const newId = createId('bank');
+            bankIdMap.set(b.id, newId);
+            banksToWrite.push({ ...b, id: newId, name: `${b.name} (导入)` });
+          } else {
+            bankIdMap.set(b.id, b.id);
+            banksToWrite.push(b);
+          }
+        }
+
+        const existingQIds = new Set((await db.questions.toArray()).map((q) => q.id));
+        const questionsToWrite: Question[] = [];
+        for (const q of bundle.questions) {
+          const targetBankId = bankIdMap.get(q.bankId) ?? q.bankId;
+          if (mode === 'merge' && bundle.scope === 'bank' && existingQIds.has(q.id)) {
+            const newQId = createId('q');
+            qIdMap.set(q.id, newQId);
+            questionsToWrite.push({ ...q, id: newQId, bankId: targetBankId });
+          } else {
+            qIdMap.set(q.id, q.id);
+            questionsToWrite.push({ ...q, bankId: targetBankId });
+          }
+        }
+
+        if (banksToWrite.length > 0) await db.banks.bulkPut(toPlain(banksToWrite));
+        if (questionsToWrite.length > 0) await db.questions.bulkPut(toPlain(questionsToWrite));
+
+        if (bundle.progress.length > 0) {
+          const prog = bundle.progress.map((p) => ({
+            ...p,
+            questionId: qIdMap.get(p.questionId) ?? p.questionId,
+            bankId: bankIdMap.get(p.bankId) ?? p.bankId,
+          }));
+          await db.progress.bulkPut(toPlain(prog));
+        }
+
+        if (bundle.relations.length > 0) {
+          const rels = bundle.relations.map((r) => ({
+            ...r,
+            sourceId: qIdMap.get(r.sourceId) ?? r.sourceId,
+            targetId: qIdMap.get(r.targetId) ?? r.targetId,
+          }));
+          await db.relations.bulkPut(toPlain(rels));
+        }
+
+        if (mode === 'replace' && bundle.settings) {
+          await db.settings.put(toPlain({ ...DEFAULT_SETTINGS, ...bundle.settings, id: 'default' }));
+        }
+      },
+    );
+    return undefined;
+  },
+};

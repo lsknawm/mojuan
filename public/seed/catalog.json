@@ -1,0 +1,10 @@
+{
+  "version": "v2_math618_408_846",
+  "totalBanks": 20,
+  "totalQuestions": 1464,
+  "packs": [
+    "/seed/math_flc.json",
+    "/seed/math_deriv.json",
+    "/seed/cs408_2009_2026.json"
+  ]
+}
