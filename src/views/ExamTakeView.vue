@@ -13,6 +13,7 @@ import {
   LayoutGrid,
   LayoutList,
   Play,
+  Printer,
   RotateCcw,
   Send,
   SquareStack,
@@ -21,7 +22,9 @@ import {
 import QuestionRenderer from '@/components/shared/QuestionRenderer.vue';
 import AnalysisPanel from '@/components/shared/AnalysisPanel.vue';
 import AnswerSheetGrid from '@/components/shared/AnswerSheetGrid.vue';
+import PrintPaperModal from '@/components/shared/PrintPaperModal.vue';
 import MobileBottomSheet from '@/components/mobile/MobileBottomSheet.vue';
+import { QUESTION_TYPE_SHORT_LABELS } from '@/utils/grading';
 import { useDeviceLayout } from '@/composables/useDeviceLayout';
 import { useKeyboardShortcuts } from '@/composables/useKeyboardShortcuts';
 import { useSwipeNavigation } from '@/composables/useSwipeNavigation';
@@ -63,7 +66,9 @@ const remainingSec = ref(0);
 const viewStyle = ref<PracticeViewStyle>('single');
 const sheetOpen = ref(false);
 const onlyWrong = ref(false);
+const printModalOpen = ref(false);
 const swipeAreaRef = ref<HTMLElement | null>(null);
+const questionRendererRef = ref<InstanceType<typeof QuestionRenderer> | null>(null);
 
 let timerHandle: number | null = null;
 let saveTimer: number | null = null;
@@ -121,13 +126,7 @@ const typeCounts = computed(() => {
   return counts;
 });
 
-const typeNames: Record<string, string> = {
-  single: '单选',
-  multiple: '多选',
-  judge: '判断',
-  fill: '填空',
-  short: '简答',
-};
+const typeNames: Record<string, string> = QUESTION_TYPE_SHORT_LABELS;
 
 const visibleReportItems = computed(() => {
   if (!onlyWrong.value) return items.value;
@@ -135,6 +134,15 @@ const visibleReportItems = computed(() => {
     const st = exam.value?.answers?.[it.questionId];
     return !st?.submitted || !st?.isCorrect;
   });
+});
+
+const printPaperItems = computed(() => {
+  const source = exam.value?.status === 'submitted' ? visibleReportItems.value : items.value;
+  return source.map((it) => ({
+    question: it.snapshot,
+    points: it.points,
+    sectionTitle: it.sectionTitle,
+  }));
 });
 
 function stopTimer() {
@@ -458,6 +466,10 @@ useKeyboardShortcuts({
   onSelectChoice: (label) => {
     const it = currentItem.value;
     if (!it) return;
+    if (it.snapshot.type === 'composite') {
+      questionRendererRef.value?.selectActiveSubOption(label);
+      return;
+    }
     if (['single', 'multiple', 'judge'].includes(it.snapshot.type)) {
       handleSelectOption(it, label);
     }
@@ -465,6 +477,12 @@ useKeyboardShortcuts({
   onEnter: () => goToIndex(currentIndex.value + 1),
   onPrev: () => goToIndex(currentIndex.value - 1),
   onNext: () => goToIndex(currentIndex.value + 1),
+  onPrevSubQuestion: () => {
+    questionRendererRef.value?.stepSubQuestion(-1);
+  },
+  onNextSubQuestion: () => {
+    questionRendererRef.value?.stepSubQuestion(1);
+  },
   onToggleAnalysis: () => undefined,
   onToggleStar: () => currentItem.value && handleToggleStar(currentItem.value),
   onToggleDoubt: () => currentItem.value && handleToggleDoubt(currentItem.value),
@@ -587,6 +605,16 @@ onUnmounted(() => {
           </div>
 
           <div class="mt-6 flex flex-wrap items-center gap-3 border-t pt-5" style="border-color: var(--border-subtle)">
+            <button
+              type="button"
+              data-testid="btn-print-exam-briefing"
+              class="inline-flex h-11 items-center justify-center gap-1.5 rounded-xl border px-4 text-sm font-medium"
+              style="border-color: var(--border-strong); color: var(--text-primary)"
+              @click="printModalOpen = true"
+            >
+              <Printer class="h-4 w-4" />
+              <span>打印纯题卷 / PDF</span>
+            </button>
             <button
               type="button"
               data-testid="btn-begin-exam"
@@ -844,6 +872,7 @@ onUnmounted(() => {
               </div>
 
               <QuestionRenderer
+                ref="questionRendererRef"
                 :question="currentItem.snapshot"
                 :index="currentIndex"
                 :total="items.length"
@@ -998,6 +1027,17 @@ onUnmounted(() => {
 
               <button
                 type="button"
+                data-testid="btn-print-exam-report"
+                class="inline-flex h-9 items-center gap-1 rounded-lg border px-3 text-xs font-medium"
+                style="border-color: var(--border-strong); color: var(--text-primary)"
+                @click="printModalOpen = true"
+              >
+                <Printer class="h-3.5 w-3.5" style="color: var(--accent)" />
+                <span>{{ onlyWrong ? '打印错题卷 / PDF' : '打印试卷 / PDF' }}</span>
+              </button>
+
+              <button
+                type="button"
                 data-testid="btn-retake-exam"
                 class="inline-flex h-9 items-center gap-1 rounded-lg border px-3 text-xs font-medium"
                 style="border-color: var(--border-strong); color: var(--text-primary)"
@@ -1129,5 +1169,14 @@ onUnmounted(() => {
         </div>
       </div>
     </div>
+
+    <PrintPaperModal
+      :open="printModalOpen"
+      :title="exam ? (onlyWrong && exam.status === 'submitted' ? `${exam.title} · 错题复盘卷` : exam.title) : ''"
+      :subtitle="exam ? `满分 ${exam.totalScore} 分 · 限时 ${Math.round(exam.durationSec / 60)} 分钟` : ''"
+      :items="printPaperItems"
+      :lock-answers="exam?.status !== 'submitted'"
+      @close="printModalOpen = false"
+    />
   </div>
 </template>

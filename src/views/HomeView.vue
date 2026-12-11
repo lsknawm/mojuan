@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import PcBankListView from '@/components/pc/PcBankListView.vue';
 import MobileBankListView from '@/components/mobile/MobileBankListView.vue';
 import BankFormModal from '@/components/shared/BankFormModal.vue';
 import SmartImportModal from '@/components/shared/SmartImportModal.vue';
 import ExamConfigModal from '@/components/shared/ExamConfigModal.vue';
+import StudyDashboardModal from '@/components/shared/StudyDashboardModal.vue';
+import PrintPaperModal from '@/components/shared/PrintPaperModal.vue';
 import type { PracticeOrder, PracticeViewStyle, QuestionBank } from '@/types/models';
 import { useDeviceLayout } from '@/composables/useDeviceLayout';
 import { useBanksStore } from '@/stores/banks';
@@ -13,6 +15,7 @@ import { useQuestionsStore } from '@/stores/questions';
 import { useSessionStore } from '@/stores/session';
 import { useSettingsStore } from '@/stores/settings';
 import { useToast } from '@/composables/useToast';
+import { filterQuestionsByTags } from '@/utils/tags';
 
 const router = useRouter();
 const { useMobileInterface } = useDeviceLayout();
@@ -27,6 +30,13 @@ const editingBank = ref<QuestionBank | null>(null);
 const importModalOpen = ref(false);
 const importDefaultBankId = ref<string | undefined>(undefined);
 const examBank = ref<QuestionBank | null>(null);
+const dashboardOpen = ref(false);
+const printBank = ref<QuestionBank | null>(null);
+
+const printItems = computed(() => {
+  if (!printBank.value) return [];
+  return questionsStore.getQuestionsByBank(printBank.value.id).map((q) => ({ question: q }));
+});
 
 function openCreateBank() {
   editingBank.value = null;
@@ -91,6 +101,50 @@ async function handleOpenPractice(bankId: string, mode: 'practice' | 'memorize')
   router.push('/practice');
 }
 
+async function handleStartDueReview() {
+  const due = questionsStore.dueReviewQuestions;
+  if (due.length === 0) {
+    toast.info('今日没有到期的待复习题目');
+    return;
+  }
+  await sessionStore.startSession({
+    title: `遗忘曲线今日复习（${due.length} 题）`,
+    sourceType: 'due_review',
+    questionIds: due.map((q) => q.id),
+    mode: 'practice',
+    order: 'sequential',
+    viewStyle: 'single',
+  });
+  router.push('/practice');
+}
+
+async function handlePracticeTagFromDashboard(tag: string) {
+  const matched = filterQuestionsByTags(questionsStore.questions, [tag], 'or');
+  if (matched.length === 0) {
+    toast.info('该知识点下暂无题目');
+    return;
+  }
+  await sessionStore.startSession({
+    title: `知识点专项 · ${tag}`,
+    sourceType: 'tag',
+    tagFilter: tag,
+    questionIds: matched.map((q) => q.id),
+    mode: 'practice',
+    order: 'sequential',
+    viewStyle: 'single',
+  });
+  router.push('/practice');
+}
+
+function handleOpenPrintBank(bank: QuestionBank) {
+  const qs = questionsStore.getQuestionsByBank(bank.id);
+  if (qs.length === 0) {
+    toast.warning('该题库暂无题目，无法打印');
+    return;
+  }
+  printBank.value = bank;
+}
+
 async function handleStartExam(payload: {
   count: number;
   durationMinutes: number;
@@ -137,6 +191,9 @@ async function handleResumeLastSession() {
     @open-practice="handleOpenPractice"
     @resume-last-session="handleResumeLastSession"
     @open-manage="(bankId) => router.push({ path: '/manage', query: { bankId } })"
+    @open-dashboard="dashboardOpen = true"
+    @start-due-review="handleStartDueReview"
+    @print-bank="handleOpenPrintBank"
   />
   <PcBankListView
     v-else
@@ -147,6 +204,9 @@ async function handleResumeLastSession() {
     @open-practice="handleOpenPractice"
     @resume-last-session="handleResumeLastSession"
     @open-manage="(bankId) => router.push({ path: '/manage', query: { bankId } })"
+    @open-dashboard="dashboardOpen = true"
+    @start-due-review="handleStartDueReview"
+    @print-bank="handleOpenPrintBank"
   />
 
   <BankFormModal
@@ -168,5 +228,21 @@ async function handleResumeLastSession() {
     :max-count="examBank ? banksStore.getStats(examBank.id).total : 1"
     @close="examBank = null"
     @start="handleStartExam"
+  />
+
+  <StudyDashboardModal
+    :open="dashboardOpen"
+    @close="dashboardOpen = false"
+    @start-due-review="handleStartDueReview"
+    @practice-tag="handlePracticeTagFromDashboard"
+    @go-exams="router.push('/exams')"
+  />
+
+  <PrintPaperModal
+    :open="Boolean(printBank)"
+    :title="printBank?.name || ''"
+    :subtitle="printBank?.category"
+    :items="printItems"
+    @close="printBank = null"
   />
 </template>

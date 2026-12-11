@@ -14,6 +14,7 @@ import type {
   QuestionOption,
   QuestionProgress,
   QuestionRelation,
+  StudyOverviewStats,
   UploadedAudioResult,
   UploadedImageResult,
   UserProfile,
@@ -35,6 +36,10 @@ export interface RemoteBootstrapResponse {
 export const remoteRepo = {
   async loadAllState(): Promise<RemoteBootstrapResponse> {
     return apiRequest<RemoteBootstrapResponse>('/api/v1/bootstrap');
+  },
+
+  async fetchStudyOverview(): Promise<StudyOverviewStats> {
+    return apiRequest<StudyOverviewStats>('/api/v1/stats/overview');
   },
 
   async saveSettings(settings: AppSettings): Promise<void> {
@@ -313,6 +318,16 @@ export const remoteRepo = {
   }> {
     return apiRequest(`/api/v1/inbox/batches/${encodeURIComponent(batchId)}`, {
       method: 'DELETE',
+    });
+  },
+
+  async cleanupInboxHistory(): Promise<{
+    deletedBatches: number;
+    deletedItems: number;
+    pendingCount: number;
+  }> {
+    return apiRequest('/api/v1/inbox/cleanup', {
+      method: 'POST',
     });
   },
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, reactive, ref, watch } from 'vue';
 import { FileText, ListChecks, Play, Search, SlidersHorizontal, Sparkles, X } from 'lucide-vue-next';
 import AppSelect from './AppSelect.vue';
 import TagFilterPicker from './TagFilterPicker.vue';
@@ -9,6 +9,7 @@ import { buildBankSelectOptions } from '@/utils/selectOptions';
 import { parsePlainTextQuestions } from '@/utils/textParser';
 import { stripMarkdownForSearch } from '@/utils/markdown';
 import { filterQuestionsByTags } from '@/utils/tags';
+import { QUESTION_TYPE_LABELS } from '@/utils/grading';
 import { useBanksStore } from '@/stores/banks';
 import { useQuestionsStore } from '@/stores/questions';
 import { useExamsStore } from '@/stores/exams';
@@ -29,13 +30,34 @@ const questionsStore = useQuestionsStore();
 const examsStore = useExamsStore();
 const toast = useToast();
 
+type ScorePresetKey =
+  | 'uniform100'
+  | 'uniform150'
+  | 'math150'
+  | 'cs408'
+  | 'english100'
+  | 'custom_type';
+
 const activeTab = ref<'draw' | 'pick' | 'paste'>('draw');
 const title = ref('');
 const description = ref('');
-const durationMinutes = ref(30);
+const durationMinutes = ref(60);
 const totalScore = ref(100);
 const viewStyle = ref<PracticeViewStyle>('single');
 const creating = ref(false);
+
+const scorePreset = ref<ScorePresetKey>('uniform100');
+const scoreMode = ref<'uniform' | 'by_type'>('uniform');
+const typePoints = reactive<Record<QuestionType, number>>({
+  single: 2,
+  multiple: 2,
+  judge: 1,
+  fill: 2,
+  short: 10,
+  matching: 2,
+  ordering: 2,
+  composite: 10,
+});
 
 // Tab 1: Rule Draw
 const drawBankId = ref('all');
@@ -55,6 +77,69 @@ const saveToPersonalBank = ref(true);
 const targetBankName = ref('自建考试收录题库');
 const parsedDrafts = ref<ParsedQuestionDraft[]>([]);
 
+const scorePresetOptions: Array<{ key: ScorePresetKey; label: string; hint: string }> = [
+  { key: 'uniform100', label: '100 分均分', hint: '60分钟 · 均分' },
+  { key: 'uniform150', label: '150 分均分', hint: '180分钟 · 均分' },
+  { key: 'math150', label: '考研数学 150 分', hint: '选填5分 · 解答12分' },
+  { key: 'cs408', label: '408 专业课 150 分', hint: '选择2分 · 综合10分' },
+  { key: 'english100', label: '考研英语 100 分', hint: '完型0.5 · 复合10 · 写作15' },
+  { key: 'custom_type', label: '自定义题型配分', hint: '自由设置每题分值' },
+];
+
+function applyScorePreset(key: ScorePresetKey) {
+  scorePreset.value = key;
+  if (key === 'uniform100') {
+    scoreMode.value = 'uniform';
+    totalScore.value = 100;
+    durationMinutes.value = 60;
+  } else if (key === 'uniform150') {
+    scoreMode.value = 'uniform';
+    totalScore.value = 150;
+    durationMinutes.value = 180;
+  } else if (key === 'math150') {
+    scoreMode.value = 'by_type';
+    durationMinutes.value = 180;
+    Object.assign(typePoints, {
+      single: 5,
+      multiple: 5,
+      judge: 5,
+      fill: 5,
+      short: 12,
+      matching: 5,
+      ordering: 5,
+      composite: 12,
+    });
+  } else if (key === 'cs408') {
+    scoreMode.value = 'by_type';
+    durationMinutes.value = 180;
+    Object.assign(typePoints, {
+      single: 2,
+      multiple: 2,
+      judge: 2,
+      fill: 2,
+      short: 10,
+      matching: 2,
+      ordering: 2,
+      composite: 10,
+    });
+  } else if (key === 'english100') {
+    scoreMode.value = 'by_type';
+    durationMinutes.value = 180;
+    Object.assign(typePoints, {
+      single: 0.5,
+      multiple: 2,
+      judge: 1,
+      fill: 1,
+      short: 15,
+      matching: 2,
+      ordering: 2,
+      composite: 10,
+    });
+  } else {
+    scoreMode.value = 'by_type';
+  }
+}
+
 const bankOptions = computed(() =>
   buildBankSelectOptions(banksStore.banks, {
     includeAll: true,
@@ -69,7 +154,10 @@ const typeOptions: SelectOption<QuestionType | 'all'>[] = [
   { value: 'multiple', label: '多选题' },
   { value: 'judge', label: '判断题' },
   { value: 'fill', label: '填空题' },
-  { value: 'short', label: '简答题' },
+  { value: 'short', label: '简答 / 计算 / 解答题' },
+  { value: 'matching', label: '匹配题' },
+  { value: 'ordering', label: '排序题' },
+  { value: 'composite', label: '材料阅读 / 复合大题' },
 ];
 
 const drawOrderOptions: SelectOption<'random' | 'sequential' | 'unanswered_first' | 'wrong_first'>[] = [
@@ -114,6 +202,45 @@ const pickCandidates = computed(() => {
     .slice(0, 80);
 });
 
+const allQuestionTypes: QuestionType[] = [
+  'single',
+  'multiple',
+  'judge',
+  'fill',
+  'short',
+  'matching',
+  'ordering',
+  'composite',
+];
+
+const previewPoolTypes = computed(() => {
+  const items =
+    activeTab.value === 'draw'
+      ? drawPool.value.slice(0, Math.min(Math.max(1, drawCount.value), drawPool.value.length))
+      : activeTab.value === 'pick'
+        ? Array.from(pickedIds.value)
+            .map((id) => questionsStore.questionMap.get(id))
+            .filter((q): q is NonNullable<typeof q> => Boolean(q))
+        : parsedDrafts.value;
+
+  const counts = new Map<QuestionType, number>();
+  for (const it of items) {
+    counts.set(it.type, (counts.get(it.type) ?? 0) + 1);
+  }
+  const present = allQuestionTypes.filter((t) => (counts.get(t) ?? 0) > 0);
+  const shownTypes = present.length > 0 ? present : (['single', 'multiple', 'fill', 'short', 'composite'] as QuestionType[]);
+  const estimatedScore = items.reduce(
+    (sum, it) => sum + Math.max(0.5, Number(typePoints[it.type] ?? 2)),
+    0,
+  );
+  return {
+    count: items.length,
+    counts,
+    shownTypes,
+    estimatedScore: Math.round(estimatedScore * 10) / 10,
+  };
+});
+
 watch(
   () => props.open,
   (val) => {
@@ -121,8 +248,7 @@ watch(
     activeTab.value = 'draw';
     title.value = '';
     description.value = '';
-    durationMinutes.value = 30;
-    totalScore.value = 100;
+    applyScorePreset('uniform100');
     viewStyle.value = 'single';
     drawBankId.value = 'all';
     drawTags.value = [];
@@ -220,6 +346,11 @@ function buildDrawnQuestionIds(): string[] {
   return ordered.slice(0, cnt).map((q) => q.id);
 }
 
+function pointsForType(type: QuestionType): number {
+  const val = Number(typePoints[type] ?? 2);
+  return Number.isFinite(val) && val > 0 ? Math.round(val * 10) / 10 : 2;
+}
+
 async function handleSubmit(startNow: boolean) {
   creating.value = true;
   try {
@@ -233,30 +364,40 @@ async function handleSubmit(startNow: boolean) {
       viewStyle: viewStyle.value,
     };
 
-    if (activeTab.value === 'draw') {
-      const qIds = buildDrawnQuestionIds();
+    if (activeTab.value === 'draw' || activeTab.value === 'pick') {
+      const qIds = activeTab.value === 'draw' ? buildDrawnQuestionIds() : Array.from(pickedIds.value);
       if (qIds.length === 0) {
-        toast.warning('当前筛选条件下没有可抽取的题目');
+        toast.warning(activeTab.value === 'draw' ? '当前筛选条件下没有可抽取的题目' : '请至少勾选 1 道题目');
         return;
       }
       if (!payload.title) {
-        const bName =
-          drawBankId.value === 'all'
-            ? '混合题库'
-            : banksStore.bankMap.get(drawBankId.value)?.name || '自建';
-        payload.title = `${bName} · 自测考（${qIds.length} 题）`;
+        if (activeTab.value === 'draw') {
+          const bName =
+            drawBankId.value === 'all'
+              ? '混合题库'
+              : banksStore.bankMap.get(drawBankId.value)?.name || '自建';
+          payload.title = `${bName} · 自测考（${qIds.length} 题）`;
+        } else {
+          payload.title = `手动精选试卷（${qIds.length} 题）`;
+        }
       }
-      payload.questionIds = qIds;
-    } else if (activeTab.value === 'pick') {
-      const qIds = Array.from(pickedIds.value);
-      if (qIds.length === 0) {
-        toast.warning('请至少勾选 1 道题目');
-        return;
+
+      if (scoreMode.value === 'by_type') {
+        const items = qIds.map((qid) => {
+          const q = questionsStore.questionMap.get(qid);
+          return {
+            questionId: qid,
+            points: pointsForType(q?.type ?? 'single'),
+          };
+        });
+        payload.items = items;
+        payload.totalScore = Math.max(
+          1,
+          Math.round(items.reduce((s, it) => s + it.points, 0) * 10) / 10,
+        );
+      } else {
+        payload.questionIds = qIds;
       }
-      if (!payload.title) {
-        payload.title = `手动精选试卷（${qIds.length} 题）`;
-      }
-      payload.questionIds = qIds;
     } else {
       if (parsedDrafts.value.length === 0) {
         runParsePaste();
@@ -270,7 +411,7 @@ async function handleSubmit(startNow: boolean) {
       }
       payload.saveToPersonalBank = saveToPersonalBank.value;
       payload.targetBankName = targetBankName.value.trim() || '自建考试收录题库';
-      payload.questions = parsedDrafts.value.map((d) => ({
+      const qsPayload = parsedDrafts.value.map((d) => ({
         type: d.type,
         stem: d.stem,
         options: d.options,
@@ -278,7 +419,17 @@ async function handleSubmit(startNow: boolean) {
         analysis: d.analysis,
         tags: d.tags,
         difficulty: d.difficulty,
+        ...(scoreMode.value === 'by_type' ? { points: pointsForType(d.type) } : {}),
       }));
+      payload.questions = qsPayload;
+      if (scoreMode.value === 'by_type') {
+        payload.totalScore = Math.max(
+          1,
+          Math.round(
+            parsedDrafts.value.reduce((s, d) => s + pointsForType(d.type), 0) * 10,
+          ) / 10,
+        );
+      }
     }
 
     const res = await examsStore.createExam(payload);
@@ -407,6 +558,86 @@ async function handleSubmit(startNow: boolean) {
                 :searchable="false"
                 @update:model-value="viewStyle = $event as PracticeViewStyle"
               />
+            </div>
+          </div>
+
+          <!-- Scoring Preset & Per-Type Points -->
+          <div
+            class="space-y-2.5 rounded-xl border p-3.5"
+            style="background-color: var(--bg-canvas); border-color: var(--border-subtle)"
+            data-testid="exam-scoring-presets"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="text-xs font-medium" style="color: var(--text-secondary)">
+                满分与题型配分模板
+              </div>
+              <div class="tabular-nums text-xs font-medium" style="color: var(--accent)">
+                <template v-if="scoreMode === 'uniform'">
+                  满分 {{ totalScore }} 分（按题均分）
+                </template>
+                <template v-else>
+                  按题型配分 · 预计 {{ previewPoolTypes.estimatedScore }} 分（{{ previewPoolTypes.count }} 题）
+                </template>
+              </div>
+            </div>
+
+            <div class="flex flex-wrap gap-1.5">
+              <button
+                v-for="preset in scorePresetOptions"
+                :key="preset.key"
+                type="button"
+                :data-testid="`preset-${preset.key}`"
+                class="rounded-lg border px-2.5 py-1 text-left text-[11px] transition-colors"
+                :style="{
+                  backgroundColor: scorePreset === preset.key ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                  borderColor: scorePreset === preset.key ? 'var(--accent-border)' : 'var(--border-subtle)',
+                  color: scorePreset === preset.key ? 'var(--accent)' : 'var(--text-secondary)',
+                }"
+                :title="preset.hint"
+                @click="applyScorePreset(preset.key)"
+              >
+                <span class="font-medium">{{ preset.label }}</span>
+              </button>
+            </div>
+
+            <div v-if="scoreMode === 'uniform'" class="flex flex-wrap items-center gap-2 text-xs">
+              <span style="color: var(--text-muted)">试卷总分：</span>
+              <input
+                v-model.number="totalScore"
+                data-testid="input-exam-total-score"
+                type="number"
+                min="10"
+                max="500"
+                class="tabular-nums h-8 w-24 rounded-lg border px-2.5 text-xs outline-none"
+                style="background-color: var(--bg-surface); border-color: var(--border-strong)"
+              />
+              <span style="color: var(--text-faint)">分（自动均分到各题）</span>
+            </div>
+
+            <div v-else class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <div
+                v-for="t in previewPoolTypes.shownTypes"
+                :key="t"
+                class="flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs"
+                style="background-color: var(--bg-surface); border-color: var(--border-subtle)"
+              >
+                <span class="truncate" style="color: var(--text-secondary)">
+                  {{ QUESTION_TYPE_LABELS[t] }}
+                  <span v-if="previewPoolTypes.counts.get(t)" class="tabular-nums text-[10px]" style="color: var(--text-faint)">
+                    ({{ previewPoolTypes.counts.get(t) }})
+                  </span>
+                </span>
+                <input
+                  v-model.number="typePoints[t]"
+                  :data-testid="`input-type-points-${t}`"
+                  type="number"
+                  step="0.5"
+                  min="0.5"
+                  max="100"
+                  class="tabular-nums h-7 w-16 rounded border px-1.5 text-right text-xs outline-none"
+                  style="background-color: var(--bg-canvas); border-color: var(--border-strong)"
+                />
+              </div>
             </div>
           </div>
 

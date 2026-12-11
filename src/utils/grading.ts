@@ -341,6 +341,52 @@ export function createEmptyProgress(question: Question): QuestionProgress {
   };
 }
 
+export const DAY_MS = 86_400_000;
+export const SRS_INTERVAL_STEPS = [1, 3, 7, 15, 30] as const;
+
+export function computeNextReviewIntervalDays(
+  prevIntervalDays: number | undefined,
+  isCorrect: boolean,
+): number {
+  if (!isCorrect) return SRS_INTERVAL_STEPS[0];
+  const prev = Number(prevIntervalDays ?? 0);
+  if (!Number.isFinite(prev) || prev <= 0) return SRS_INTERVAL_STEPS[0];
+  for (const step of SRS_INTERVAL_STEPS) {
+    if (step > prev) return step;
+  }
+  return SRS_INTERVAL_STEPS[SRS_INTERVAL_STEPS.length - 1];
+}
+
+export function isQuestionDueForReview(
+  prog: QuestionProgress | undefined,
+  now = Date.now(),
+): boolean {
+  if (!prog) return false;
+  if (typeof prog.nextReviewAt === 'number' && prog.nextReviewAt > 0) {
+    return prog.nextReviewAt <= now;
+  }
+  if (prog.inWrongBook) {
+    return !prog.lastAnsweredAt || now - prog.lastAnsweredAt >= 12 * 3_600_000;
+  }
+  return false;
+}
+
+export function formatNextReviewLabel(
+  prog: QuestionProgress | undefined,
+  now = Date.now(),
+): string {
+  if (!prog) return '';
+  if (isQuestionDueForReview(prog, now)) return '今日待复习';
+  if (typeof prog.nextReviewAt === 'number' && prog.nextReviewAt > now) {
+    const diffMs = prog.nextReviewAt - now;
+    const hours = Math.ceil(diffMs / 3_600_000);
+    if (hours < 24) return `${Math.max(1, hours)} 小时后复习`;
+    const days = Math.ceil(diffMs / DAY_MS);
+    return `${Math.max(1, days)} 天后复习`;
+  }
+  return '';
+}
+
 export function applyProgressTransition(
   prev: QuestionProgress | undefined,
   question: Question,
@@ -361,6 +407,8 @@ export function applyProgressTransition(
     base.wrongCount += 1;
     base.inWrongBook = true;
     base.consecutiveCorrect = 0;
+    base.reviewIntervalDays = 1;
+    base.nextReviewAt = now + DAY_MS;
     return base;
   }
 
@@ -377,12 +425,20 @@ export function applyProgressTransition(
     } else {
       base.consecutiveCorrect += 1;
     }
+
+    if (prev?.inWrongBook || prev?.nextReviewAt !== undefined || base.wrongCount > 0) {
+      const nextDays = computeNextReviewIntervalDays(prev?.reviewIntervalDays, true);
+      base.reviewIntervalDays = nextDays;
+      base.nextReviewAt = now + nextDays * DAY_MS;
+    }
   } else {
     base.status = 'wrong';
     base.wrongCount += 1;
     base.inWrongBook = true;
     base.consecutiveCorrect = 0;
     base.masteredAt = undefined;
+    base.reviewIntervalDays = 1;
+    base.nextReviewAt = now + DAY_MS;
   }
 
   return base;
@@ -393,15 +449,19 @@ export function removeFromWrongBook(prev: QuestionProgress, now = Date.now()): Q
     ...prev,
     inWrongBook: false,
     masteredAt: now,
+    reviewIntervalDays: undefined,
+    nextReviewAt: undefined,
   };
 }
 
-export function addToWrongBook(prev: QuestionProgress): QuestionProgress {
+export function addToWrongBook(prev: QuestionProgress, now = Date.now()): QuestionProgress {
   return {
     ...prev,
     inWrongBook: true,
     consecutiveCorrect: 0,
     masteredAt: undefined,
+    reviewIntervalDays: 1,
+    nextReviewAt: now + DAY_MS,
   };
 }
 

@@ -5,9 +5,20 @@ import type {
   PracticeSession,
   QuestionProgress,
   QuestionRelation,
+  StudyDailyActivity,
+  StudyExamTrendPoint,
+  StudyOverviewStats,
+  StudyTagMastery,
 } from '@/types/models';
+import { isQuestionDueForReview } from '@/utils/grading';
 import { type AuthContext, newId } from '../auth';
-import { loadUserProgressMap, toSqlBool, upsertUserProgress } from '../db';
+import {
+  loadAccessibleQuestions,
+  loadUserProgressMap,
+  normalizeTagSlice,
+  toSqlBool,
+  upsertUserProgress,
+} from '../db';
 import { readJsonBody, writeError, writeJson } from '../httpUtils';
 import { canViewBank } from './banks';
 import type { HandlerContext } from './context';
@@ -48,6 +59,8 @@ export async function handleUpsertProgress(
     personalTags: body.personalTags,
     hiddenTags: body.hiddenTags,
     lastAnsweredAt: body.lastAnsweredAt,
+    reviewIntervalDays: body.reviewIntervalDays,
+    nextReviewAt: body.nextReviewAt,
   };
 
   const hasExplicitTags =
@@ -259,4 +272,152 @@ export async function handleSaveSettings(
     .run(ac.user.id, JSON.stringify(cfg), now);
 
   writeJson(res, 200, { settings: cfg });
+}
+
+const UTC8_OFFSET_MS = 8 * 3_600_000;
+const ONE_DAY_MS = 86_400_000;
+
+function toUtc8DayKey(ms: number): string {
+  return new Date(ms + UTC8_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+export function handleGetStudyStats(
+  ctx: HandlerContext,
+  _req: IncomingMessage,
+  res: ServerResponse,
+  ac: AuthContext,
+): void {
+  const now = Date.now();
+  const todayKey = toUtc8DayKey(now);
+  const yesterdayKey = toUtc8DayKey(now - ONE_DAY_MS);
+
+  const recordRows = ctx.db
+    .prepare(
+      `SELECT is_correct, answered_at
+       FROM answer_records
+       WHERE user_id = ? AND answered_at > 0`,
+    )
+    .all(ac.user.id) as Array<{ is_correct: number; answered_at: number }>;
+
+  const dayMap = new Map<string, { count: number; correct: number }>();
+  let totalAnswered = 0;
+  let totalCorrect = 0;
+
+  for (const row of recordRows) {
+    totalAnswered += 1;
+    const ok = Number(row.is_correct ?? 0) !== 0;
+    if (ok) totalCorrect += 1;
+    const key = toUtc8DayKey(Number(row.answered_at));
+    const bucket = dayMap.get(key) ?? { count: 0, correct: 0 };
+    bucket.count += 1;
+    if (ok) bucket.correct += 1;
+    dayMap.set(key, bucket);
+  }
+
+  const dailyActivity: StudyDailyActivity[] = [];
+  for (let i = 83; i >= 0; i -= 1) {
+    const key = toUtc8DayKey(now - i * ONE_DAY_MS);
+    const bucket = dayMap.get(key);
+    dailyActivity.push({
+      date: key,
+      count: bucket?.count ?? 0,
+      correct: bucket?.correct ?? 0,
+    });
+  }
+
+  const todayCount = dayMap.get(todayKey)?.count ?? 0;
+
+  // Consecutive active days ending today (or yesterday if today hasn't started yet)
+  let streakDays = 0;
+  const startCursorOffset = todayCount > 0 ? 0 : (dayMap.get(yesterdayKey)?.count ?? 0) > 0 ? 1 : -1;
+  if (startCursorOffset >= 0) {
+    for (let offset = startCursorOffset; offset < 3650; offset += 1) {
+      const key = toUtc8DayKey(now - offset * ONE_DAY_MS);
+      const bucket = dayMap.get(key);
+      if (!bucket || bucket.count <= 0) break;
+      streakDays += 1;
+    }
+  }
+
+  const { progressMap } = loadUserProgressMap(ctx.db, ac.user.id);
+  const questions = loadAccessibleQuestions(ctx.db, ac.user.id, progressMap);
+
+  let dueReviewCount = 0;
+  let wrongBookCount = 0;
+  const tagAgg = new Map<string, { total: number; answered: number; correct: number }>();
+
+  for (const q of questions) {
+    const prog = progressMap.get(q.id);
+    if (prog?.inWrongBook) wrongBookCount += 1;
+    if (isQuestionDueForReview(prog, now)) dueReviewCount += 1;
+
+    const tags = normalizeTagSlice(q.tags);
+    const isAnswered = Boolean(prog && prog.attempts > 0 && prog.status !== 'unanswered');
+    const isCorrect = prog?.status === 'correct';
+    for (const tag of tags) {
+      const stat = tagAgg.get(tag) ?? { total: 0, answered: 0, correct: 0 };
+      stat.total += 1;
+      if (isAnswered) stat.answered += 1;
+      if (isCorrect) stat.correct += 1;
+      tagAgg.set(tag, stat);
+    }
+  }
+
+  const tagMastery: StudyTagMastery[] = Array.from(tagAgg.entries())
+    .sort((a, b) => b[1].answered - a[1].answered || b[1].total - a[1].total || a[0].localeCompare(b[0]))
+    .slice(0, 12)
+    .map(([tag, stat]) => ({
+      tag,
+      total: stat.total,
+      answered: stat.answered,
+      correct: stat.correct,
+      accuracy: stat.answered > 0 ? Math.round((stat.correct / stat.answered) * 1000) / 10 : 0,
+    }));
+
+  const examRows = ctx.db
+    .prepare(
+      `SELECT id, title, earned_score, total_score, accuracy, COALESCE(submitted_at, updated_at) AS submitted_ts
+       FROM exams
+       WHERE user_id = ? AND status = 'submitted'
+       ORDER BY submitted_ts DESC
+       LIMIT 20`,
+    )
+    .all(ac.user.id) as Array<{
+    id: string;
+    title: string;
+    earned_score: number;
+    total_score: number;
+    accuracy: number;
+    submitted_ts: number;
+  }>;
+
+  const examTrend: StudyExamTrendPoint[] = examRows.reverse().map((row) => {
+    const earned = Number(row.earned_score ?? 0);
+    const total = Number(row.total_score ?? 100);
+    const scorePercent = total > 0 ? Math.round((earned / total) * 1000) / 10 : 0;
+    return {
+      id: row.id,
+      title: row.title,
+      earnedScore: earned,
+      totalScore: total,
+      scorePercent,
+      accuracy: Number(row.accuracy ?? 0),
+      submittedAt: Number(row.submitted_ts ?? 0),
+    };
+  });
+
+  const stats: StudyOverviewStats = {
+    dailyActivity,
+    totalAnswered,
+    totalCorrect,
+    overallAccuracy: totalAnswered > 0 ? Math.round((totalCorrect / totalAnswered) * 1000) / 10 : 0,
+    todayCount,
+    streakDays,
+    dueReviewCount,
+    wrongBookCount,
+    tagMastery,
+    examTrend,
+  };
+
+  writeJson(res, 200, stats);
 }

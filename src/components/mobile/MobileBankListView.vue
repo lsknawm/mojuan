@@ -3,7 +3,9 @@ import { computed, ref, watch } from 'vue';
 import {
   ArrowDown,
   ArrowUp,
+  BarChart3,
   BookOpen,
+  Brain,
   ChevronDown,
   ChevronRight,
   Download,
@@ -15,6 +17,7 @@ import {
   MoreHorizontal,
   Play,
   Plus,
+  Printer,
   Search,
   Sparkles,
   Timer,
@@ -38,6 +41,9 @@ const emit = defineEmits<{
   openPractice: [bankId: string, mode: 'practice' | 'memorize'];
   resumeLastSession: [];
   openManage: [bankId: string];
+  openDashboard: [];
+  startDueReview: [];
+  printBank: [bank: QuestionBank];
 }>();
 
 const banksStore = useBanksStore();
@@ -273,6 +279,20 @@ async function handleDeleteBank(bank: QuestionBank) {
       <div class="flex items-center gap-1.5">
         <button
           type="button"
+          data-testid="btn-open-study-dashboard"
+          class="inline-flex h-9 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium"
+          style="
+            background-color: var(--bg-surface);
+            border-color: var(--border-strong);
+            color: var(--text-primary);
+          "
+          title="备考数据看板"
+          @click="emit('openDashboard')"
+        >
+          <BarChart3 class="h-3.5 w-3.5" style="color: var(--accent)" />
+        </button>
+        <button
+          type="button"
           class="inline-flex h-9 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium"
           style="
             background-color: var(--bg-surface);
@@ -309,6 +329,36 @@ async function handleDeleteBank(bank: QuestionBank) {
           <span>新建</span>
         </button>
       </div>
+    </div>
+
+    <!-- Mobile SRS Due Review Banner -->
+    <div
+      v-if="questionsStore.dueReviewQuestions.length > 0"
+      data-testid="due-review-banner"
+      class="surface-card flex items-center justify-between gap-3 border p-3.5"
+      style="background-color: var(--accent-soft); border-color: var(--accent-border)"
+    >
+      <div class="flex min-w-0 items-center gap-2.5">
+        <Brain class="h-4 w-4 shrink-0" style="color: var(--accent)" />
+        <div class="min-w-0">
+          <div class="tabular-nums truncate text-xs font-semibold" style="color: var(--text-primary)">
+            遗忘曲线今日待复习：{{ questionsStore.dueReviewQuestions.length }} 题
+          </div>
+          <div class="text-[11px]" style="color: var(--text-muted)">
+            按记忆曲线周期优先巩固
+          </div>
+        </div>
+      </div>
+      <button
+        type="button"
+        data-testid="btn-start-due-review"
+        class="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg px-3 text-xs font-medium text-white"
+        style="background-color: var(--accent)"
+        @click="emit('startDueReview')"
+      >
+        <Play class="h-3.5 w-3.5" />
+        <span>复习</span>
+      </button>
     </div>
 
     <!-- Breakpoint Resume Card -->
@@ -731,6 +781,19 @@ async function handleDeleteBank(bank: QuestionBank) {
         >
           <Edit3 class="h-4 w-4" />
           <span>修改题库信息</span>
+        </button>
+        <button
+          type="button"
+          data-testid="btn-print-bank"
+          class="flex h-11 w-full items-center gap-2.5 rounded-xl border px-3.5 text-sm font-medium"
+          style="border-color: var(--border-subtle)"
+          @click="
+            emit('printBank', activeMenuBank);
+            activeMenuBank = null;
+          "
+        >
+          <Printer class="h-4 w-4" style="color: var(--accent)" />
+          <span>打印 A4 试卷 / 导出 PDF</span>
         </button>
         <button
           type="button"

@@ -138,6 +138,13 @@ export const useInboxStore = defineStore('inbox', () => {
     return res;
   }
 
+  async function cleanupHistory() {
+    const res = await remoteRepo.cleanupInboxHistory();
+    pendingCount.value = res.pendingCount;
+    await fetchInbox(activeStatus.value);
+    return res;
+  }
+
   function reset() {
     batches.value = [];
     pendingCount.value = 0;
@@ -156,6 +163,7 @@ export const useInboxStore = defineStore('inbox', () => {
     approveItems,
     rejectItems,
     deleteBatch,
+    cleanupHistory,
     reset,
   };
 });

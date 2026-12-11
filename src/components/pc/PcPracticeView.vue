@@ -38,6 +38,7 @@ const questionsStore = useQuestionsStore();
 const engine = useQuizEngine();
 
 const activeRelation = ref<ResolvedRelation | null>(null);
+const questionRendererRef = ref<InstanceType<typeof QuestionRenderer> | null>(null);
 
 const session = computed(() => sessionStore.activeSession);
 const questions = computed(() => sessionStore.activeQuestions);
@@ -87,6 +88,10 @@ useKeyboardShortcuts({
   onSelectChoice: (label) => {
     const q = currentQ.value;
     if (!q) return;
+    if (q.type === 'composite') {
+      questionRendererRef.value?.selectActiveSubOption(label);
+      return;
+    }
     if (q.type === 'single' || q.type === 'multiple' || q.type === 'judge') {
       void engine.selectChoiceOption(q, label);
     }
@@ -108,11 +113,26 @@ useKeyboardShortcuts({
         void engine.submitFillAnswer(q, vals);
         return;
       }
+      if (q.type === 'matching' || q.type === 'ordering' || q.type === 'composite') {
+        const vals = Array.isArray(st?.userAnswer)
+          ? st.userAnswer
+          : q.type === 'ordering'
+            ? (q.options ?? []).map((o) => o.label.toUpperCase())
+            : [];
+        void engine.submitStructuredAnswer(q, vals, st?.subSelfEvals);
+        return;
+      }
     }
     void engine.goNext();
   },
   onPrev: () => void engine.goPrev(),
   onNext: () => void engine.goNext(),
+  onPrevSubQuestion: () => {
+    questionRendererRef.value?.stepSubQuestion(-1);
+  },
+  onNextSubQuestion: () => {
+    questionRendererRef.value?.stepSubQuestion(1);
+  },
   onToggleAnalysis: () => {
     const q = currentQ.value;
     if (!q) return;
@@ -259,6 +279,7 @@ const modeTabs: Array<{ key: PracticeMode; label: string }> = [
           <!-- Single-Question View -->
           <template v-else-if="session.viewStyle === 'single' && currentQ">
             <QuestionRenderer
+              ref="questionRendererRef"
               :question="currentQ"
               :index="session.currentIndex"
               :total="questions.length"
@@ -332,7 +353,7 @@ const modeTabs: Array<{ key: PracticeMode; label: string }> = [
               </button>
 
               <span class="tabular-nums text-xs" style="color: var(--text-muted)">
-                按 ← / → 切题 · 1~4 选项 · Space 展开解析
+                按 ← / → 切题 · 1~9/A~G 选项 · [ / ] 切小题 · Space 展开解析
               </span>
 
               <button

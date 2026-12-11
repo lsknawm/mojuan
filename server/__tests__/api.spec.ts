@@ -1844,6 +1844,152 @@ describe('MoJuan Pure-TS Backend API', () => {
     expect(bobBoot.data.settings.bankFolders ?? []).toEqual([]);
     expect(bobBoot.data.settings.bankFolderMap ?? {}).toEqual({});
   });
+
+  it('persists SRS forgetting-curve schedule, aggregates /api/v1/stats/overview, and cleans up processed inbox history via POST /api/v1/inbox/cleanup', async () => {
+    const { baseUrl } = await setupTestServer();
+
+    const reg = await doReq(baseUrl, 'POST', '/api/v1/auth/register', undefined, {
+      username: 'p1p2_user',
+      password: 'password123',
+    });
+    expect(reg.status).toBe(201);
+    const token = reg.data.token as string;
+    const apiTok = (
+      await doReq(baseUrl, 'POST', '/api/v1/tokens', token, { name: 'P1P2 Token' })
+    ).data.token as string;
+
+    const bankRes = await doReq(baseUrl, 'POST', '/api/v1/banks', token, {
+      name: '备考统计专项库',
+      category: '数学',
+    });
+    const bankId = bankRes.data.bank.id as string;
+
+    const qRes = await doReq(baseUrl, 'POST', '/api/v1/questions', token, {
+      bankId,
+      type: 'single',
+      stem: '求极限 $\\lim_{x \\to 0} \\frac{\\sin x}{x}$',
+      options: ['A. 0', 'B. 1'],
+      answer: 'B',
+      analysis: '基本极限',
+      tags: ['数学/极限'],
+    });
+    const qId = qRes.data.question.id as string;
+
+    // 1. Persist SRS fields on user_progress & record answers
+    const now = Date.now();
+    const pastDue = now - 3_600_000;
+    const progRes = await doReq(baseUrl, 'PUT', `/api/v1/progress/${qId}`, token, {
+      bankId,
+      status: 'wrong',
+      attempts: 2,
+      correctCount: 1,
+      wrongCount: 1,
+      inWrongBook: true,
+      consecutiveCorrect: 0,
+      isStarred: false,
+      isDoubt: false,
+      note: '',
+      lastAnsweredAt: now,
+      reviewIntervalDays: 1,
+      nextReviewAt: pastDue,
+    });
+    expect(progRes.status).toBe(200);
+
+    await doReq(baseUrl, 'POST', '/api/v1/records', token, {
+      sessionId: 'sess_stats',
+      questionId: qId,
+      bankId,
+      mode: 'practice',
+      userAnswer: 'A',
+      isCorrect: false,
+      spentMs: 1200,
+      answeredAt: now - 86_400_000,
+    });
+    await doReq(baseUrl, 'POST', '/api/v1/records', token, {
+      sessionId: 'sess_stats',
+      questionId: qId,
+      bankId,
+      mode: 'practice',
+      userAnswer: 'B',
+      isCorrect: true,
+      spentMs: 800,
+      answeredAt: now,
+    });
+
+    const qExamRes = await doReq(baseUrl, 'POST', '/api/v1/questions', token, {
+      bankId,
+      type: 'single',
+      stem: '可导必连续命题判断',
+      options: ['A. 正确', 'B. 错误'],
+      answer: 'A',
+      analysis: '定理基础',
+      tags: ['数学/微分'],
+    });
+    const qExamId = qExamRes.data.question.id as string;
+
+    // Verify bootstrap returns SRS fields
+    const bootRes = await doReq(baseUrl, 'GET', '/api/v1/bootstrap', token);
+    expect(bootRes.status).toBe(200);
+    const savedProg = bootRes.data.progress.find((p: { questionId: string }) => p.questionId === qId);
+    expect(savedProg.reviewIntervalDays).toBe(1);
+    expect(savedProg.nextReviewAt).toBe(pastDue);
+
+    // 2. Create & submit a 150-point custom-points exam -> included in examTrend
+    const examCreate = await doReq(baseUrl, 'POST', '/api/v1/exams', token, {
+      title: '数一 150 分模考检验',
+      items: [{ questionId: qExamId, points: 5 }],
+      totalScore: 5,
+      durationMinutes: 60,
+    });
+    expect(examCreate.status).toBe(201);
+    const examId = examCreate.data.exam.id as string;
+    await doReq(baseUrl, 'POST', `/api/v1/exams/${examId}/start`, token);
+    const subRes = await doReq(baseUrl, 'POST', `/api/v1/exams/${examId}/submit`, token, {
+      answers: { [qExamId]: { userAnswer: 'A', submitted: true } },
+      elapsedSec: 30,
+    });
+    expect(subRes.status).toBe(200);
+
+    // 3. Query /api/v1/stats/overview (qId remains past-due, streak >= 2 days, examTrend has 1)
+    const statsRes = await doReq(baseUrl, 'GET', '/api/v1/stats/overview', token);
+    expect(statsRes.status).toBe(200);
+    expect(statsRes.data.dailyActivity).toHaveLength(84);
+    expect(statsRes.data.totalAnswered).toBeGreaterThanOrEqual(2);
+    expect(statsRes.data.streakDays).toBeGreaterThanOrEqual(2);
+    expect(statsRes.data.dueReviewCount).toBeGreaterThanOrEqual(1);
+    expect(statsRes.data.tagMastery.some((t: { tag: string }) => t.tag === '数学/极限')).toBe(true);
+    expect(statsRes.data.examTrend).toHaveLength(1);
+    expect(statsRes.data.examTrend[0].title).toBe('数一 150 分模考检验');
+
+    // 4. Inbox cleanup: 1 fully rejected batch (should be deleted) + 1 pending batch (should remain)
+    const pushDone = await doReq(baseUrl, 'POST', '/api/v1/questions/push', apiTok, {
+      batchTitle: '已完成的历史批次',
+      questions: [{ type: 'single', stem: '历史待清理题', options: ['A. 1', 'B. 2'], answer: 'A' }],
+    });
+    expect(pushDone.status).toBe(201);
+    const doneBatchId = pushDone.data.inboxBatch.id as string;
+    await doReq(baseUrl, 'POST', '/api/v1/inbox/reject', token, {
+      batchId: doneBatchId,
+      note: '测试丢弃',
+    });
+
+    const pushKeep = await doReq(baseUrl, 'POST', '/api/v1/questions/push', apiTok, {
+      batchTitle: '仍在待审中的批次',
+      questions: [{ type: 'single', stem: '保留待审核题', options: ['A. 1', 'B. 2'], answer: 'B' }],
+    });
+    expect(pushKeep.status).toBe(201);
+    const keepBatchId = pushKeep.data.inboxBatch.id as string;
+
+    const cleanupRes = await doReq(baseUrl, 'POST', '/api/v1/inbox/cleanup', token);
+    expect(cleanupRes.status).toBe(200);
+    expect(cleanupRes.data.deletedBatches).toBe(1);
+    expect(cleanupRes.data.deletedItems).toBe(1);
+    expect(cleanupRes.data.pendingCount).toBe(1);
+
+    const inboxAfter = await doReq(baseUrl, 'GET', '/api/v1/inbox?status=all', token);
+    expect(inboxAfter.status).toBe(200);
+    expect(inboxAfter.data.batches.map((b: { id: string }) => b.id)).toEqual([keepBatchId]);
+  });
 });
 
 

@@ -190,6 +190,8 @@ export function ensureSchema(db: DatabaseSync): void {
       personal_tags_json TEXT NOT NULL DEFAULT '[]',
       hidden_tags_json TEXT NOT NULL DEFAULT '[]',
       last_answered_at INTEGER,
+      review_interval_days REAL,
+      next_review_at INTEGER,
       PRIMARY KEY (user_id, question_id)
     );`,
     `CREATE INDEX IF NOT EXISTS idx_user_progress_user_flags ON user_progress(user_id, in_wrong_book, is_starred, is_doubt);`,
@@ -371,6 +373,18 @@ export function ensureSchema(db: DatabaseSync): void {
   );
   if (!inboxCols.has('extra_json')) {
     db.exec(`ALTER TABLE inbox_items ADD COLUMN extra_json TEXT`);
+  }
+
+  const progCols = new Set(
+    (db.prepare(`PRAGMA table_info(user_progress)`).all() as Array<{ name: string }>).map(
+      (c) => c.name,
+    ),
+  );
+  if (!progCols.has('review_interval_days')) {
+    db.exec(`ALTER TABLE user_progress ADD COLUMN review_interval_days REAL`);
+  }
+  if (!progCols.has('next_review_at')) {
+    db.exec(`ALTER TABLE user_progress ADD COLUMN next_review_at INTEGER`);
   }
 
   db.exec(
@@ -675,7 +689,8 @@ export function loadUserProgressMap(
       `SELECT question_id, bank_id, status, last_answer_json, COALESCE(last_self_eval, '') AS last_self_eval,
               attempts, correct_count, wrong_count, in_wrong_book, consecutive_correct,
               mastered_at, is_starred, is_doubt, note, note_updated_at,
-              personal_tags_json, hidden_tags_json, last_answered_at
+              personal_tags_json, hidden_tags_json, last_answered_at,
+              review_interval_days, next_review_at
        FROM user_progress
        WHERE user_id = ?`,
     )
@@ -698,6 +713,8 @@ export function loadUserProgressMap(
     personal_tags_json: string;
     hidden_tags_json: string;
     last_answered_at: number | null;
+    review_interval_days: number | null;
+    next_review_at: number | null;
   }>;
 
   const progressMap = new Map<string, QuestionProgress>();
@@ -736,6 +753,12 @@ export function loadUserProgressMap(
     }
     if (row.last_answered_at !== null && row.last_answered_at !== undefined) {
       p.lastAnsweredAt = Number(row.last_answered_at);
+    }
+    if (row.review_interval_days !== null && row.review_interval_days !== undefined) {
+      p.reviewIntervalDays = Number(row.review_interval_days);
+    }
+    if (row.next_review_at !== null && row.next_review_at !== undefined) {
+      p.nextReviewAt = Number(row.next_review_at);
     }
 
     try {
@@ -915,6 +938,8 @@ export function upsertUserProgress(
   const masteredPtr = toSqlNull(p.masteredAt);
   const noteUpdPtr = toSqlNull(p.noteUpdatedAt);
   const lastAnsAtPtr = toSqlNull(p.lastAnsweredAt);
+  const reviewIntervalPtr = toSqlNull(p.reviewIntervalDays);
+  const nextReviewPtr = toSqlNull(p.nextReviewAt);
   const selfEvalPtr = p.lastSelfEval ? p.lastSelfEval : null;
 
   if (overwritePersonalTags) {
@@ -923,8 +948,9 @@ export function upsertUserProgress(
         user_id, question_id, bank_id, status, last_answer_json, last_self_eval,
         attempts, correct_count, wrong_count, in_wrong_book, consecutive_correct,
         mastered_at, is_starred, is_doubt, note, note_updated_at,
-        personal_tags_json, hidden_tags_json, last_answered_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        personal_tags_json, hidden_tags_json, last_answered_at,
+        review_interval_days, next_review_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(user_id, question_id) DO UPDATE SET
         bank_id = excluded.bank_id,
         status = excluded.status,
@@ -942,7 +968,9 @@ export function upsertUserProgress(
         note_updated_at = excluded.note_updated_at,
         personal_tags_json = excluded.personal_tags_json,
         hidden_tags_json = excluded.hidden_tags_json,
-        last_answered_at = excluded.last_answered_at
+        last_answered_at = excluded.last_answered_at,
+        review_interval_days = excluded.review_interval_days,
+        next_review_at = excluded.next_review_at
     `).run(
       userId,
       p.questionId,
@@ -963,6 +991,8 @@ export function upsertUserProgress(
       personalJson,
       hiddenJson,
       lastAnsAtPtr,
+      reviewIntervalPtr,
+      nextReviewPtr,
     );
     return;
   }
@@ -972,8 +1002,9 @@ export function upsertUserProgress(
       user_id, question_id, bank_id, status, last_answer_json, last_self_eval,
       attempts, correct_count, wrong_count, in_wrong_book, consecutive_correct,
       mastered_at, is_starred, is_doubt, note, note_updated_at,
-      personal_tags_json, hidden_tags_json, last_answered_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      personal_tags_json, hidden_tags_json, last_answered_at,
+      review_interval_days, next_review_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(user_id, question_id) DO UPDATE SET
       bank_id = excluded.bank_id,
       status = excluded.status,
@@ -989,7 +1020,9 @@ export function upsertUserProgress(
       is_doubt = excluded.is_doubt,
       note = excluded.note,
       note_updated_at = excluded.note_updated_at,
-      last_answered_at = excluded.last_answered_at
+      last_answered_at = excluded.last_answered_at,
+      review_interval_days = excluded.review_interval_days,
+      next_review_at = excluded.next_review_at
   `).run(
     userId,
     p.questionId,
@@ -1010,6 +1043,8 @@ export function upsertUserProgress(
     personalJson,
     hiddenJson,
     lastAnsAtPtr,
+    reviewIntervalPtr,
+    nextReviewPtr,
   );
 }
 

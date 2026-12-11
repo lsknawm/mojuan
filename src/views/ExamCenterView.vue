@@ -8,6 +8,7 @@ import {
   Clock,
   Play,
   Plus,
+  Printer,
   RotateCcw,
   Sparkles,
   Trash2,
@@ -17,6 +18,8 @@ import {
 import CreateExamModal from '@/components/shared/CreateExamModal.vue';
 import WeaknessExamModal from '@/components/shared/WeaknessExamModal.vue';
 import ExternalApiPanel from '@/components/shared/ExternalApiPanel.vue';
+import PrintPaperModal from '@/components/shared/PrintPaperModal.vue';
+import type { PrintPaperItem } from '@/utils/printPaper';
 import { useExamsStore } from '@/stores/exams';
 import { useSessionStore } from '@/stores/session';
 import { useToast } from '@/composables/useToast';
@@ -34,6 +37,13 @@ const createOpen = ref(false);
 const weaknessOpen = ref(false);
 const apiModalOpen = ref(false);
 const confirmDeleteId = ref<string | null>(null);
+const printingExamId = ref<string | null>(null);
+const printModalState = ref<{
+  title: string;
+  subtitle: string;
+  items: PrintPaperItem[];
+  lockAnswers: boolean;
+} | null>(null);
 
 const filteredExams = computed(() =>
   examsStore.exams.filter((e) => {
@@ -118,6 +128,32 @@ async function handleDelete(exam: ExamRecord) {
   await examsStore.deleteExam(exam.id);
   confirmDeleteId.value = null;
   toast.success('已删除考试记录');
+}
+
+async function handlePrintExam(exam: ExamRecord) {
+  if (printingExamId.value) return;
+  printingExamId.value = exam.id;
+  try {
+    const detail = await examsStore.fetchExamDetail(exam.id);
+    if (detail.items.length === 0) {
+      toast.warning('该试卷暂无题目');
+      return;
+    }
+    printModalState.value = {
+      title: exam.title,
+      subtitle: `满分 ${exam.totalScore} 分 · 限时 ${Math.round(exam.durationSec / 60)} 分钟`,
+      items: detail.items.map((it) => ({
+        question: it.snapshot,
+        points: it.points,
+        sectionTitle: it.sectionTitle,
+      })),
+      lockAnswers: exam.status !== 'submitted',
+    };
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '加载试卷失败');
+  } finally {
+    printingExamId.value = null;
+  }
 }
 
 onMounted(() => {
@@ -368,6 +404,19 @@ onMounted(() => {
               <RotateCcw class="h-3.5 w-3.5" />
               <span>重考</span>
             </button>
+
+            <button
+              type="button"
+              data-testid="btn-print-exam"
+              :disabled="printingExamId === exam.id"
+              class="inline-flex h-9 items-center gap-1 rounded-lg border px-3 text-xs font-medium disabled:opacity-50"
+              style="border-color: var(--border-strong); color: var(--text-secondary)"
+              title="打印 A4 试卷 / 导出 PDF"
+              @click="handlePrintExam(exam)"
+            >
+              <Printer class="h-3.5 w-3.5" />
+              <span>打印</span>
+            </button>
           </div>
         </div>
       </div>
@@ -391,6 +440,15 @@ onMounted(() => {
       :open="weaknessOpen"
       @close="weaknessOpen = false"
       @created="handleExamCreated"
+    />
+
+    <PrintPaperModal
+      :open="Boolean(printModalState)"
+      :title="printModalState?.title || ''"
+      :subtitle="printModalState?.subtitle"
+      :items="printModalState?.items || []"
+      :lock-answers="printModalState?.lockAnswers"
+      @close="printModalState = null"
     />
 
     <!-- External API & Task Push Modal -->

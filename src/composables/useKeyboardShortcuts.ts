@@ -6,6 +6,8 @@ export interface KeyboardShortcutHandlers {
   onEnter: () => void;
   onPrev: () => void;
   onNext: () => void;
+  onPrevSubQuestion?: () => void;
+  onNextSubQuestion?: () => void;
   onToggleAnalysis: () => void;
   onToggleStar: () => void;
   onToggleDoubt: () => void;
@@ -36,16 +38,27 @@ export function useKeyboardShortcuts(handlers: KeyboardShortcutHandlers) {
     const key = e.key;
     const upper = key.toUpperCase();
 
-    if (key >= '1' && key <= '4') {
+    if (key >= '1' && key <= '9') {
       e.preventDefault();
-      const labels = ['A', 'B', 'C', 'D'];
-      handlers.onSelectChoice(labels[Number(key) - 1]);
+      handlers.onSelectChoice(String.fromCharCode(64 + Number(key)));
       return;
     }
 
-    if (upper === 'A' || upper === 'B' || upper === 'C' || upper === 'D') {
+    if (upper >= 'A' && upper <= 'G') {
       e.preventDefault();
       handlers.onSelectChoice(upper);
+      return;
+    }
+
+    if (key === '[') {
+      e.preventDefault();
+      handlers.onPrevSubQuestion?.();
+      return;
+    }
+
+    if (key === ']') {
+      e.preventDefault();
+      handlers.onNextSubQuestion?.();
       return;
     }
 

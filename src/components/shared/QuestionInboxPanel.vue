@@ -8,8 +8,10 @@ import {
   ChevronRight,
   Edit3,
   Inbox,
+  Play,
   RefreshCw,
   Settings,
+  Sparkles,
   Trash2,
   UploadCloud,
   XCircle,
@@ -19,7 +21,9 @@ import AppSelect from './AppSelect.vue';
 import QuestionEditorModal from './QuestionEditorModal.vue';
 import RichContent from './RichContent.vue';
 import { useBanksStore } from '@/stores/banks';
+import { useExamsStore } from '@/stores/exams';
 import { useInboxStore, type InboxFilterStatus } from '@/stores/inbox';
+import { useQuestionsStore } from '@/stores/questions';
 import { useToast } from '@/composables/useToast';
 import type { InboxBatch, InboxItem, Question } from '@/types/models';
 import { getAnalysisStatusMeta, resolveEffectiveAnalysisStatus } from '@/utils/analysis';
@@ -29,7 +33,9 @@ import type { SelectOption } from '@/utils/selectOptions';
 
 const router = useRouter();
 const banksStore = useBanksStore();
+const examsStore = useExamsStore();
 const inboxStore = useInboxStore();
+const questionsStore = useQuestionsStore();
 const toast = useToast();
 
 const collapsedBatches = reactive<Record<string, boolean>>({});
@@ -39,6 +45,7 @@ const batchNewBankNames = reactive<Record<string, string>>({});
 const batchDedupeMap = reactive<Record<string, boolean>>({});
 const busyBatchId = ref('');
 const busyItemId = ref('');
+const cleaningHistory = ref(false);
 const editingItem = ref<InboxItem | null>(null);
 
 const statusTabs: Array<{ value: InboxFilterStatus; label: string }> = [
@@ -203,6 +210,128 @@ async function handleApproveBatchSelected(batch: InboxBatch) {
     toast.error(err instanceof Error ? err.message : '转入题库失败');
   } finally {
     busyBatchId.value = '';
+  }
+}
+
+function inferExamScoringForBatch(title: string, questions: Question[]) {
+  const lower = title.toLowerCase();
+  const count = Math.max(1, questions.length);
+  if (lower.includes('408')) {
+    const items = questions.map((q) => ({
+      questionId: q.id,
+      points: q.type === 'short' || q.type === 'composite' ? 10 : 2,
+    }));
+    return {
+      durationMinutes: 180,
+      items,
+      totalScore: Math.round(items.reduce((s, it) => s + it.points, 0) * 10) / 10,
+    };
+  }
+  if (
+    lower.includes('150') ||
+    lower.includes('数一') ||
+    lower.includes('数二') ||
+    lower.includes('数三') ||
+    lower.includes('数学')
+  ) {
+    const items = questions.map((q) => ({
+      questionId: q.id,
+      points: q.type === 'short' || q.type === 'composite' ? 12 : 5,
+    }));
+    return {
+      durationMinutes: 180,
+      items,
+      totalScore: Math.round(items.reduce((s, it) => s + it.points, 0) * 10) / 10,
+    };
+  }
+  return {
+    durationMinutes: Math.min(180, Math.max(30, count * 3)),
+    items: null as Array<{ questionId: string; points: number }> | null,
+    totalScore: 100,
+  };
+}
+
+async function handleApproveAndCreateExam(batch: InboxBatch) {
+  const selectedIds = selectedPendingIdsInBatch(batch);
+  const targetIds = selectedIds.length > 0 ? selectedIds : pendingIdsInBatch(batch);
+  if (targetIds.length === 0) return;
+
+  busyBatchId.value = batch.id;
+  try {
+    const res = await inboxStore.approveItems({
+      batchId: batch.id,
+      itemIds: targetIds,
+      ...buildApproveBankPayload(batch),
+    });
+    for (const id of targetIds) delete selectedMap[id];
+
+    const importedMap = new Map<string, Question>();
+    for (const q of res.importedQuestions) importedMap.set(q.id, q);
+    const resolvedQuestions: Question[] = [];
+    const seen = new Set<string>();
+    for (const r of res.results) {
+      if (!r.questionId || seen.has(r.questionId)) continue;
+      const q = importedMap.get(r.questionId) ?? questionsStore.questionMap.get(r.questionId);
+      if (q) {
+        seen.add(r.questionId);
+        resolvedQuestions.push(q);
+      }
+    }
+    for (const q of res.importedQuestions) {
+      if (!seen.has(q.id)) {
+        seen.add(q.id);
+        resolvedQuestions.push(q);
+      }
+    }
+
+    if (resolvedQuestions.length === 0) {
+      toast.warning(`已处理批次「${batch.title}」，但未生成可组卷题目`);
+      return;
+    }
+
+    const examTitle = batch.title || res.bank.name || '外部推题模考卷';
+    const inferred = inferExamScoringForBatch(`${examTitle} ${res.bank.name}`, resolvedQuestions);
+    const examDetail = await examsStore.createExam({
+      title: examTitle,
+      description: `由待审核批次「${batch.title}」一键入库并组卷（${resolvedQuestions.length} 题）`,
+      source: 'bank_quick',
+      sourceLabel: '推题直考',
+      durationMinutes: inferred.durationMinutes,
+      totalScore: inferred.totalScore,
+      viewStyle: resolvedQuestions.some((q) => q.type === 'composite') ? 'single' : 'paper',
+      ...(inferred.items
+        ? { items: inferred.items }
+        : { questionIds: resolvedQuestions.map((q) => q.id) }),
+    });
+    toast.success(`已转入「${res.bank.name}」并生成模考卷`);
+    void router.push(`/exams/${examDetail.exam.id}`);
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '转入并组卷失败');
+  } finally {
+    busyBatchId.value = '';
+  }
+}
+
+async function handleCleanupHistory() {
+  if (cleaningHistory.value) return;
+  if (
+    typeof window !== 'undefined' &&
+    !window.confirm('确认清理所有已全部处理完毕的历史批次？（未确认的待审核题目不会受到影响）')
+  ) {
+    return;
+  }
+  cleaningHistory.value = true;
+  try {
+    const res = await inboxStore.cleanupHistory();
+    if (res.deletedBatches === 0) {
+      toast.info('当前没有可清理的已处理历史批次');
+    } else {
+      toast.success(`已清理 ${res.deletedBatches} 个历史批次（${res.deletedItems} 条记录）`);
+    }
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '清理历史失败');
+  } finally {
+    cleaningHistory.value = false;
   }
 }
 
@@ -381,6 +510,18 @@ async function handleSaveEditedItem(
             {{ tab.label }}
           </button>
         </div>
+
+        <button
+          type="button"
+          data-testid="btn-cleanup-inbox-history"
+          :disabled="cleaningHistory"
+          class="inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium disabled:opacity-50"
+          style="border-color: var(--border-strong); color: var(--text-secondary)"
+          @click="handleCleanupHistory"
+        >
+          <Sparkles class="h-3.5 w-3.5" style="color: var(--accent)" />
+          <span>{{ cleaningHistory ? '清理中...' : '清理已处理历史' }}</span>
+        </button>
 
         <button
           type="button"
@@ -572,6 +713,21 @@ async function handleSaveEditedItem(
                     : `全部转入题库 (${batch.pendingCount})`
                 }}
               </span>
+            </button>
+            <button
+              type="button"
+              :data-testid="`btn-approve-and-exam-${batch.id}`"
+              :disabled="busyBatchId === batch.id"
+              class="inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium disabled:opacity-50"
+              style="
+                background-color: var(--bg-surface);
+                border-color: var(--accent-border);
+                color: var(--accent);
+              "
+              @click="handleApproveAndCreateExam(batch)"
+            >
+              <Play class="h-3.5 w-3.5" />
+              <span>转入并生成模考卷</span>
             </button>
             <button
               type="button"

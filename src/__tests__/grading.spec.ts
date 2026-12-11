@@ -3,9 +3,13 @@ import type { PracticeSession, Question, QuestionOption } from '@/types/models';
 import {
   applyProgressTransition,
   computeExamSummary,
+  computeNextReviewIntervalDays,
+  DAY_MS,
   encodeSubAnswer,
   formatAnswerForDisplay,
+  formatNextReviewLabel,
   gradeQuestion,
+  isQuestionDueForReview,
   removeFromWrongBook,
 } from '@/utils/grading';
 
@@ -350,6 +354,86 @@ describe('universal question types grading & formatting', () => {
         }),
       ),
     ).toBe('(1) A · (2) 正确');
+  });
+});
+
+describe('SRS forgetting-curve review scheduling', () => {
+  it('computes 1 -> 3 -> 7 -> 15 -> 30 interval steps and resets to 1 on wrong', () => {
+    expect(computeNextReviewIntervalDays(undefined, false)).toBe(1);
+    expect(computeNextReviewIntervalDays(15, false)).toBe(1);
+    expect(computeNextReviewIntervalDays(undefined, true)).toBe(1);
+    expect(computeNextReviewIntervalDays(1, true)).toBe(3);
+    expect(computeNextReviewIntervalDays(3, true)).toBe(7);
+    expect(computeNextReviewIntervalDays(7, true)).toBe(15);
+    expect(computeNextReviewIntervalDays(15, true)).toBe(30);
+    expect(computeNextReviewIntervalDays(30, true)).toBe(30);
+  });
+
+  it('schedules nextReviewAt across wrong/correct/removeFromWrongBook and detects due state', () => {
+    const q = makeQuestion({ id: 'q_srs', answer: 'B' });
+    const t0 = 1_700_000_000_000;
+
+    // First-try correct never answered wrong leaves nextReviewAt undefined
+    const pFirstRight = applyProgressTransition(undefined, q, gradeQuestion(q, 'B'), {
+      wrongBookAutoRemove: true,
+      wrongBookRemoveThreshold: 5,
+      now: t0,
+    });
+    expect(pFirstRight.nextReviewAt).toBeUndefined();
+    expect(isQuestionDueForReview(pFirstRight, t0 + 10 * DAY_MS)).toBe(false);
+
+    // Wrong answer -> 1 day later
+    let p = applyProgressTransition(undefined, q, gradeQuestion(q, 'A'), {
+      wrongBookAutoRemove: false,
+      wrongBookRemoveThreshold: 2,
+      now: t0,
+    });
+    expect(p.reviewIntervalDays).toBe(1);
+    expect(p.nextReviewAt).toBe(t0 + DAY_MS);
+    expect(isQuestionDueForReview(p, t0 + 1000)).toBe(false);
+    expect(formatNextReviewLabel(p, t0 + 1000)).toBe('1 天后复习');
+    expect(isQuestionDueForReview(p, t0 + DAY_MS)).toBe(true);
+    expect(formatNextReviewLabel(p, t0 + DAY_MS)).toBe('今日待复习');
+
+    // Review 1 day later -> correct advances to 3 days
+    const t1 = t0 + DAY_MS;
+    p = applyProgressTransition(p, q, gradeQuestion(q, 'B'), {
+      wrongBookAutoRemove: false,
+      wrongBookRemoveThreshold: 2,
+      now: t1,
+    });
+    expect(p.reviewIntervalDays).toBe(3);
+    expect(p.nextReviewAt).toBe(t1 + 3 * DAY_MS);
+
+    // Review 3 days later -> correct advances to 7 days
+    const t2 = t1 + 3 * DAY_MS;
+    p = applyProgressTransition(p, q, gradeQuestion(q, 'B'), {
+      wrongBookAutoRemove: false,
+      wrongBookRemoveThreshold: 2,
+      now: t2,
+    });
+    expect(p.reviewIntervalDays).toBe(7);
+    expect(p.nextReviewAt).toBe(t2 + 7 * DAY_MS);
+
+    // Legacy wrong-book entry without nextReviewAt falls back to 12h after lastAnsweredAt
+    expect(
+      isQuestionDueForReview(
+        {
+          ...p,
+          nextReviewAt: undefined,
+          reviewIntervalDays: undefined,
+          inWrongBook: true,
+          lastAnsweredAt: t0,
+        },
+        t0 + 12 * 3_600_000,
+      ),
+    ).toBe(true);
+
+    // Manual removeFromWrongBook clears SRS schedule
+    const cleared = removeFromWrongBook(p, t2 + 1000);
+    expect(cleared.inWrongBook).toBe(false);
+    expect(cleared.nextReviewAt).toBeUndefined();
+    expect(cleared.reviewIntervalDays).toBeUndefined();
   });
 });
 

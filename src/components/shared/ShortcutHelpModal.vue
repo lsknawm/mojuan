@@ -10,8 +10,9 @@ const emit = defineEmits<{
 }>();
 
 const shortcuts = [
-  { keys: ['1', '2', '3', '4'], desc: '选择 A / B / C / D 选项（亦支持 A~D）' },
-  { keys: ['Enter'], desc: '多选/填空确认提交，或已判分后进入下一题' },
+  { keys: ['1~9', 'A~G'], desc: '选择 A ~ I 选项（同时支持复合题当前激活小题）' },
+  { keys: ['[', ']'], desc: '复合题 / 材料阅读题切换上 / 下一小题' },
+  { keys: ['Enter'], desc: '多选/填空/匹配/排序/复合题提交，或已判分切下一题' },
   { keys: ['←', '→'], desc: '切换上一题 / 下一题' },
   { keys: ['Space'], desc: '展开或收起当前题目解析' },
   { keys: ['S'], desc: '收藏 / 取消收藏当前题' },

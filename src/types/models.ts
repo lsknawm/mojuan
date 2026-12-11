@@ -46,6 +46,7 @@ export type QuestionProgressStatus = 'unanswered' | 'correct' | 'wrong' | 'fuzzy
 export type SessionSourceType =
   | 'bank'
   | 'wrong_book'
+  | 'due_review'
   | 'starred'
   | 'doubt'
   | 'unanswered'
@@ -167,6 +168,8 @@ export interface QuestionProgress {
   personalTags?: string[];
   hiddenTags?: string[];
   lastAnsweredAt?: number;
+  reviewIntervalDays?: number;
+  nextReviewAt?: number;
 }
 
 export interface AnswerRecord {
@@ -485,5 +488,42 @@ export interface UploadedAudioResult {
   size: number;
   sha256: string;
   deduplicated: boolean;
+}
+
+export interface StudyDailyActivity {
+  date: string;
+  count: number;
+  correct: number;
+}
+
+export interface StudyTagMastery {
+  tag: string;
+  total: number;
+  answered: number;
+  correct: number;
+  accuracy: number;
+}
+
+export interface StudyExamTrendPoint {
+  id: string;
+  title: string;
+  earnedScore: number;
+  totalScore: number;
+  scorePercent: number;
+  accuracy: number;
+  submittedAt: number;
+}
+
+export interface StudyOverviewStats {
+  dailyActivity: StudyDailyActivity[];
+  totalAnswered: number;
+  totalCorrect: number;
+  overallAccuracy: number;
+  todayCount: number;
+  streakDays: number;
+  dueReviewCount: number;
+  wrongBookCount: number;
+  tagMastery: StudyTagMastery[];
+  examTrend: StudyExamTrendPoint[];
 }
 

@@ -115,7 +115,7 @@
   - [QuestionRenderer.vue](./src/components/shared/QuestionRenderer.vue) 新增顶部音频播放器、填空逐空绿红高亮、匹配题池 + `<AppSelect>` 选配与去重提示、排序题上/下调序交互，以及 `composite` 复合题（**PC 宽屏左材料/右小题独立滚动双栏对照** + **移动端可折叠阅读材料卡**）与分题解析/自评；[AnalysisPanel.vue](./src/components/shared/AnalysisPanel.vue) 等联动 `subQuestions` 解析状态。
   - [QuestionEditorModal.vue](./src/components/shared/QuestionEditorModal.vue)、[QuestionInboxPanel.vue](./src/components/shared/QuestionInboxPanel.vue)、[PcManageTableView.vue](./src/components/pc/PcManageTableView.vue)、[MobileManageCardsView.vue](./src/components/mobile/MobileManageCardsView.vue) 与 [externalDocs.ts](./server/src/handlers/externalDocs.ts)（`GET /api/v1/ai` / `GET /api/v1/external/schema`）全面接入新题型与音频上传；修复题目管理页全选上限 50/200 与残留选中问题，新增「全选全部筛选结果」及 500 题自动分片提交（服务端上限放宽至 2000）。
 
-### 里程碑 11（最新）：P0 自动冷热备 · 路由懒加载与 Gzip · 题库拖拽文件夹归类
+### 里程碑 11：P0 自动冷热备 · 路由懒加载与 Gzip · 题库拖拽文件夹归类
 - **生产每日自动 WAL 热备与媒介归档**（[ops/backup-mojuan.sh](./ops/backup-mojuan.sh)）：
   - 使用 `sqlite3 ".backup"` 热备 `mojuan.db` 并自动校验 `PRAGMA integrity_check == ok`，连同 `uploads/` 图片/音频打包至 `/opt/quiz-apps/backups/mojuan-backup-*.tar.gz`（附 `.sha256`）并自动轮转保留 14 天；服务器配置每日 `03:30` `cron` 自动执行。
 - **首屏与传输性能优化**（[src/router/index.ts](./src/router/index.ts)、[vite.config.ts](./vite.config.ts)、[server/src/httpUtils.ts](./server/src/httpUtils.ts)、[server/src/handlers/bootstrap.ts](./server/src/handlers/bootstrap.ts)、[ops/nginx-mojuan.conf](./ops/nginx-mojuan.conf)）：
@@ -123,7 +123,20 @@
   - 后端 `/api/v1/bootstrap` 新增 `writeJsonGzipped`（`node:zlib` `gzipSync`）对大 JSON 自动响应 `Content-Encoding: gzip`，Nginx 开启 `gzip_proxied any`。
 - **题库自定义文件夹与拖拽归类（多用户云端独立同步）**（[src/types/models.ts](./src/types/models.ts)、[src/stores/settings.ts](./src/stores/settings.ts)、[BankFolderModal.vue](./src/components/shared/BankFolderModal.vue)、[PcBankListView.vue](./src/components/pc/PcBankListView.vue)、[MobileBankListView.vue](./src/components/mobile/MobileBankListView.vue)）：
   - 通过 `AppSettings.bankFolders` 与 `bankFolderMap` 按用户隔离并云端持久化文件夹配置，兼容公共题库与私有题库归类；
-  - **PC 端**：支持新建/重命名/折叠/解散文件夹、卡片按住直接拖入文件夹分组或顶部文件夹标签、文件夹标签之间相互拖动排序，以及卡片内 `<AppSelect>` 快捷移动；**移动端**：支持文件夹过滤条、一键归类/新建并移入 Bottom Sheet 与上下排序管理；[public/sw.js](./public/sw.js) 缓存名升至 `mojuan-cache-v10`。
+  - **PC 端**：支持新建/重命名/折叠/解散文件夹、卡片按住直接拖入文件夹分组或顶部文件夹标签、文件夹标签之间相互拖动排序，以及卡片内 `<AppSelect>` 快捷移动；**移动端**：支持文件夹过滤条、一键归类/新建并移入 Bottom Sheet 与上下排序管理。
+
+### 里程碑 12（最新上线）：P1+P2 备考冲刺全套能力
+- **150 分制 / 按题型分值模板 & 收件箱一键组卷开考**（[CreateExamModal.vue](./src/components/shared/CreateExamModal.vue)、[QuestionInboxPanel.vue](./src/components/shared/QuestionInboxPanel.vue)）：
+  - `CreateExamModal` 题型筛选项扩展至全部 8 类，新增 **100 分均分 / 150 分均分 / 考研数学 150 分 / 408 专业课 150 分 / 考研英语 100 分 / 自定义按题型配分**，直接生成每题精确分值 `items[].points` + `totalScore`；
+  - 外部推题收件箱待审核批次新增 **「转入并生成模考卷」**（入库后智能推断 150/100 分与限时并直达考场）与顶部 **「清理已处理历史」**（`POST /api/v1/inbox/cleanup` 一键清空零待审历史批次）。
+- **错题遗忘曲线间隔复习（SRS）**（[src/utils/grading.ts](./src/utils/grading.ts)、[server/src/db.ts](./server/src/db.ts)、[src/stores/questions.ts](./src/stores/questions.ts)、[WrongBookView.vue](./src/views/WrongBookView.vue)）：
+  - `user_progress` 幂等迁移新增 `review_interval_days` 与 `next_review_at` 字段；答错/模糊重置为 1 天后复习，复习答对按艾宾浩斯节奏 `1 → 3 → 7 → 15 → 30` 天递进排期；
+  - 首页（PC/移动）与错题本展示 **「今日遗忘曲线待复习」** 横幅与到期筛选/提醒角标。
+- **考研备考数据看板**（[server/src/handlers/progress.ts](./server/src/handlers/progress.ts)、[StudyDashboardModal.vue](./src/components/shared/StudyDashboardModal.vue)）：
+  - 新增 `GET /api/v1/stats/overview` 聚合近 84 天（UTC+8）刷题活跃度、连续打卡天数、今日待复习数、高频考点正确率及近 20 场模考得分率曲线；零第三方图表依赖（纯 CSS/SVG 热力图与折线图），点击知识点即可直达专项练题。
+- **A4 打印 / 导出 PDF 试卷引擎 & 新题型 PC 全键盘快捷键**（[src/utils/printPaper.ts](./src/utils/printPaper.ts)、[PrintPaperModal.vue](./src/components/shared/PrintPaperModal.vue)、[useKeyboardShortcuts.ts](./src/composables/useKeyboardShortcuts.ts)、[QuestionRenderer.vue](./src/components/shared/QuestionRenderer.vue)、[PcPracticeView.vue](./src/components/pc/PcPracticeView.vue)、[ExamTakeView.vue](./src/views/ExamTakeView.vue)）：
+  - 支持题库、错题本、考试中心与成绩复盘页一键导出 A4 排版纯题目卷（简答题自动留空行）或含解析卷（卷尾附录/紧跟题后），未交卷试卷强制隐藏答案防止泄题；
+  - PC 快捷键扩展 `1~9`（`A~I`）与 `A~G`、复合题 `[` / `]` 切换激活小题、及 `Enter` 提交匹配/排序/复合题；[public/sw.js](./public/sw.js) 缓存名升至 `mojuan-cache-v11`。
 
 ---
 
@@ -247,7 +260,7 @@ sqlite3 /opt/quiz-apps/kaoshibao-data/mojuan.db ".backup '/tmp/mojuan-backup-$(d
 4. `api_tokens`：外部对接 API Token 哈希与权限范围
 5. `banks`：题库定义（`visibility`: `public` / `private`，关联 `owner_id`）
 6. `questions`：题目主体（题型、题干、选项 JSON、答案 JSON、解析、`extra_json`、基础标签 JSON、难度、`external_id`、`analysis_review`、`analysis_review_note`、`analysis_updated_at` 等）
-7. `user_progress`：用户级题目状态（状态、做题/对错次数、错题本、连对次数、收藏/存疑、单题笔记、`personal_tags_json`、`hidden_tags_json`）
+7. `user_progress`：用户级题目状态（状态、做题/对错次数、错题本、连对次数、遗忘曲线 `review_interval_days`/`next_review_at`、收藏/存疑、单题笔记、`personal_tags_json`、`hidden_tags_json`）
 8. `answer_records`：逐次作答流水（支持错因/耗时与薄弱度计算）
 9. `relations`：题目双向关联（`similar` / `confusing` / `prerequisite`）
 10. `practice_sessions`：断点续刷会话状态
@@ -261,7 +274,7 @@ sqlite3 /opt/quiz-apps/kaoshibao-data/mojuan.db ".backup '/tmp/mojuan-backup-$(d
 
 ---
 
-## 六、完整 59 条 API 路由与外部 Task 对接规范
+## 六、完整 61 条 API 路由与外部 Task 对接规范
 
 ### 1. 路由全览（`server/src/server.ts`）
 
@@ -272,17 +285,18 @@ sqlite3 /opt/quiz-apps/kaoshibao-data/mojuan.db ".backup '/tmp/mojuan-backup-$(d
   - `GET /api/v1/external/schema`
   - `GET /api/v1/uploads/images/:file`（托管图片只读下载，SVG 带沙箱 CSP）
   - `GET /api/v1/uploads/audio/:file`（托管音频只读播放，支持 HTTP `Range` `206 Partial Content` 分段寻址）
-- **媒体上传与待审核收件箱（7 条）**：
+- **媒体上传与待审核收件箱（8 条）**：
   - `POST /api/v1/uploads/images`（multipart / raw binary / JSON 上传并 SHA-256 去重）
   - `POST /api/v1/uploads/audio`（multipart / raw binary 上传 MP3/WAV/OGG/M4A/AAC/FLAC/OPUS/WebM，上限 25MB，SHA-256 去重）
-  - `GET /api/v1/inbox`、`POST /api/v1/inbox/approve`、`POST /api/v1/inbox/reject`
+  - `GET /api/v1/inbox`、`POST /api/v1/inbox/approve`、`POST /api/v1/inbox/reject`、`POST /api/v1/inbox/cleanup`
   - `PATCH /api/v1/inbox/items/:id`、`DELETE /api/v1/inbox/batches/:id`
 - **认证与凭证（8 条）**：
   - `POST /api/v1/auth/register`、`POST /api/v1/auth/login`、`POST /api/v1/auth/logout`
   - `GET /api/v1/auth/me`、`POST /api/v1/auth/password`
   - `GET /api/v1/tokens`、`POST /api/v1/tokens`、`DELETE /api/v1/tokens/:id`
-- **全量同步（1 条）**：
+- **全量同步与备考看板统计（2 条）**：
   - `GET /api/v1/bootstrap`
+  - `GET /api/v1/stats/overview`（84 天热力图、连续打卡、到期复习数、高频考点掌握度与近 20 场模考曲线）
 - **题库管理（4 条）**：
   - `GET /api/v1/banks`（支持 `?includeStats=true`）、`POST /api/v1/banks`、`PUT /api/v1/banks/:id`、`DELETE /api/v1/banks/:id`
 - **题目、推题、补解析与质检状态（13 条）**：
@@ -324,7 +338,7 @@ sqlite3 /opt/quiz-apps/kaoshibao-data/mojuan.db ".backup '/tmp/mojuan-backup-$(d
 3. **Node 22 ESM 文件后缀**：服务端测试/临时运行文件必须以 `.mjs` 或 `.js` 结尾（如 `/tmp/mojuan-api.new.mjs`），否则 Node 报 `ERR_UNKNOWN_FILE_EXTENSION`。
 4. **低内存服务器构建**：机器物理内存仅 `1.6 GiB`（配 `2 GiB` Swap），在服务器直接执行 Vite / TypeScript 构建务必带上 `NODE_OPTIONS="--max-old-space-size=1024"`（`deploy-local.sh` 已内置）。
 5. **UI 组件规范**：`src/` 内禁止出现原生 `<select>` 标签，所有下拉选择器一律使用 [AppSelect.vue](./src/components/shared/AppSelect.vue)。
-6. **PWA 缓存刷新**：修改前端静态资源结构后，应同步递增 [public/sw.js](./public/sw.js) 的 `CACHE_NAME`（当前为 `mojuan-cache-v10`），避免客户端停留在旧缓存。
+6. **PWA 缓存刷新**：修改前端静态资源结构后，应同步递增 [public/sw.js](./public/sw.js) 的 `CACHE_NAME`（当前为 `mojuan-cache-v11`），避免客户端停留在旧缓存。
 7. **Nginx 端口头保留**：保持 `/etc/nginx/conf.d/quiz-apps.conf` 第 17 行为 `proxy_set_header Host $http_host;`，切勿回退为 `$host`（否则会丢失 `:3001`，导致外部 Task 拉取 `imageUrls` 时落到 80 端口 404）。
 
 ---
@@ -333,7 +347,7 @@ sqlite3 /opt/quiz-apps/kaoshibao-data/mojuan.db ".backup '/tmp/mojuan-backup-$(d
 
 1. **已完成（线上已跑通）**：
    - 720 道 408 历年真题单选题文字解析已全部补写完毕；
-   - 每日 `03:30` WAL 安全热备 + `uploads/` 归档任务已部署（[`ops/backup-mojuan.sh`](./ops/backup-mojuan.sh) -> `/opt/quiz-apps/backups/`）。
-2. **可选演进项（按优先级）**：
-   - **P1**：考试中心支持 150 分制/按题型分值模板 & 收件箱转入后一键直接生成模拟卷开考；错题间隔重复复习计划；学习统计趋势看板；
-   - **P2**：A4 打印 / 导出 PDF 试卷；新题型 PC 全键盘快捷键；绑定域名与 HTTPS 解锁完整 PWA 离线安装。
+   - **P0** 每日 `03:30` WAL 热备（[`ops/backup-mojuan.sh`](./ops/backup-mojuan.sh)）、首屏路由懒加载与 Gzip 压缩、题库文件夹拖拽归类均已上线；
+   - **P1+P2** 150 分制/按题型模板模考、收件箱一键组卷与清理历史、遗忘曲线周期复习、备考数据看板、A4 PDF 打印与新题型 PC 快捷键均已上线。
+2. **可选运维拓展项**：
+   - 为服务器绑定正式域名并配置 HTTPS 证书，以解锁浏览器在移动端/桌面的完整 PWA 桌面应用安装能力。

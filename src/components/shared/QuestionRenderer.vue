@@ -478,6 +478,56 @@ function scrollToSubQuestion(subId: string) {
       ?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
 }
+
+function stepSubQuestion(delta: -1 | 1): boolean {
+  if (props.question.type !== 'composite' || subQuestions.value.length === 0) {
+    return false;
+  }
+  const curIdx = Math.max(
+    0,
+    subQuestions.value.findIndex((sq) => sq.id === activeSubId.value),
+  );
+  const nextIdx = Math.min(Math.max(0, curIdx + delta), subQuestions.value.length - 1);
+  const nextSub = subQuestions.value[nextIdx];
+  if (nextSub) {
+    scrollToSubQuestion(nextSub.id);
+    return true;
+  }
+  return false;
+}
+
+function selectActiveSubOption(label: string): boolean {
+  if (
+    props.question.type !== 'composite' ||
+    isInteractionDisabled.value ||
+    subQuestions.value.length === 0
+  ) {
+    return false;
+  }
+  const idx = Math.max(
+    0,
+    subQuestions.value.findIndex((sq) => sq.id === activeSubId.value),
+  );
+  const sq = subQuestions.value[idx];
+  if (!sq || (sq.type !== 'single' && sq.type !== 'multiple' && sq.type !== 'judge')) {
+    return false;
+  }
+  const upper = label.toUpperCase();
+  if (sq.type === 'judge') {
+    if (upper !== 'A' && upper !== 'B') return false;
+    selectSubChoice(idx, sq, upper);
+    return true;
+  }
+  const hasLabel = (sq.options ?? []).some((o) => o.label.toUpperCase() === upper);
+  if (!hasLabel) return false;
+  selectSubChoice(idx, sq, upper);
+  return true;
+}
+
+defineExpose({
+  stepSubQuestion,
+  selectActiveSubOption,
+});
 </script>
 
 <template>

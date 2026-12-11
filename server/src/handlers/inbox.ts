@@ -1210,3 +1210,58 @@ export function handleDeleteInboxBatch(
     pendingCount: Number(totalPendingRow?.cnt ?? 0),
   });
 }
+
+export function handleCleanupInbox(
+  ctx: HandlerContext,
+  _req: IncomingMessage,
+  res: ServerResponse,
+  ac: AuthContext,
+): void {
+  const outcome = withTransaction(ctx.db, () => {
+    const targetBatches = ctx.db
+      .prepare(
+        `SELECT b.id
+         FROM inbox_batches b
+         WHERE b.user_id = ?
+           AND NOT EXISTS (
+             SELECT 1 FROM inbox_items i
+             WHERE i.batch_id = b.id AND i.status = 'pending'
+           )`,
+      )
+      .all(ac.user.id) as Array<{ id: string }>;
+
+    if (targetBatches.length === 0) {
+      const totalPendingRow = ctx.db
+        .prepare(`SELECT COUNT(*) AS cnt FROM inbox_items WHERE user_id = ? AND status = 'pending'`)
+        .get(ac.user.id) as { cnt: number } | undefined;
+      return {
+        deletedBatches: 0,
+        deletedItems: 0,
+        pendingCount: Number(totalPendingRow?.cnt ?? 0),
+      };
+    }
+
+    const batchIds = targetBatches.map((r) => r.id);
+    const placeholders = batchIds.map(() => '?').join(', ');
+    const itemCountRow = ctx.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM inbox_items WHERE batch_id IN (${placeholders})`)
+      .get(...batchIds) as { cnt: number } | undefined;
+    const deletedItems = Number(itemCountRow?.cnt ?? 0);
+
+    ctx.db
+      .prepare(`DELETE FROM inbox_batches WHERE user_id = ? AND id IN (${placeholders})`)
+      .run(ac.user.id, ...batchIds);
+
+    const totalPendingRow = ctx.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM inbox_items WHERE user_id = ? AND status = 'pending'`)
+      .get(ac.user.id) as { cnt: number } | undefined;
+
+    return {
+      deletedBatches: batchIds.length,
+      deletedItems,
+      pendingCount: Number(totalPendingRow?.cnt ?? 0),
+    };
+  });
+
+  writeJson(res, 200, outcome);
+}

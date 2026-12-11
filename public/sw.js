@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mojuan-cache-v10';
+const CACHE_NAME = 'mojuan-cache-v11';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();

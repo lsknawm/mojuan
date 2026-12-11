@@ -17,6 +17,7 @@ import {
   addToWrongBook,
   applyProgressTransition,
   createEmptyProgress,
+  isQuestionDueForReview,
   removeFromWrongBook,
   type GradeResult,
 } from '@/utils/grading';
@@ -69,6 +70,19 @@ export const useQuestionsStore = defineStore('questions', () => {
   const wrongBookQuestions = computed(() =>
     questions.value.filter((q) => progressMap.value[q.id]?.inWrongBook),
   );
+
+  const dueReviewQuestions = computed(() => {
+    const now = Date.now();
+    return questions.value
+      .filter((q) => isQuestionDueForReview(progressMap.value[q.id], now))
+      .sort((a, b) => {
+        const pa = progressMap.value[a.id];
+        const pb = progressMap.value[b.id];
+        const ta = pa?.nextReviewAt ?? pa?.lastAnsweredAt ?? 0;
+        const tb = pb?.nextReviewAt ?? pb?.lastAnsweredAt ?? 0;
+        return ta - tb;
+      });
+  });
 
   const starredQuestions = computed(() =>
     questions.value.filter((q) => progressMap.value[q.id]?.isStarred),
@@ -618,6 +632,7 @@ export const useQuestionsStore = defineStore('questions', () => {
     relations,
     questionMap,
     wrongBookQuestions,
+    dueReviewQuestions,
     starredQuestions,
     doubtQuestions,
     unansweredQuestions,

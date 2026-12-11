@@ -25,6 +25,7 @@ import {
 import { handleExternalDocs } from './handlers/externalDocs';
 import {
   handleApproveInbox,
+  handleCleanupInbox,
   handleDeleteInboxBatch,
   handleListInbox,
   handleRejectInbox,
@@ -34,6 +35,7 @@ import {
   handleAppendRecord,
   handleDeleteRelation,
   handleDeleteSession,
+  handleGetStudyStats,
   handleSaveSettings,
   handleUpsertProgress,
   handleUpsertRelation,
@@ -120,6 +122,7 @@ export class ApiServer {
       { method: 'GET', pattern: '/api/v1/inbox', auth: true, handler: handleListInbox },
       { method: 'POST', pattern: '/api/v1/inbox/approve', auth: true, handler: handleApproveInbox },
       { method: 'POST', pattern: '/api/v1/inbox/reject', auth: true, handler: handleRejectInbox },
+      { method: 'POST', pattern: '/api/v1/inbox/cleanup', auth: true, handler: handleCleanupInbox },
       { method: 'PATCH', pattern: '/api/v1/inbox/items/:id', auth: true, handler: handleUpdateInboxItem },
       { method: 'DELETE', pattern: '/api/v1/inbox/batches/:id', auth: true, handler: handleDeleteInboxBatch },
 
@@ -133,6 +136,7 @@ export class ApiServer {
       { method: 'DELETE', pattern: '/api/v1/tokens/:id', auth: true, handler: handleRevokeToken },
 
       { method: 'GET', pattern: '/api/v1/bootstrap', auth: true, handler: handleBootstrap },
+      { method: 'GET', pattern: '/api/v1/stats/overview', auth: true, handler: handleGetStudyStats },
 
       { method: 'GET', pattern: '/api/v1/banks', auth: true, handler: handleListBanks },
       { method: 'POST', pattern: '/api/v1/banks', auth: true, handler: handleCreateBank },
