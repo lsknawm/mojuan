@@ -8,3 +8,6 @@ dist-server/
 *.log
 .env
 .env.local
+android-apk/build/
+android-apk/*.jks
+android-apk/*.apk
