@@ -18,6 +18,7 @@ import {
   Send,
   SquareStack,
   Star,
+  X,
 } from 'lucide-vue-next';
 import QuestionRenderer from '@/components/shared/QuestionRenderer.vue';
 import AnalysisPanel from '@/components/shared/AnalysisPanel.vue';
@@ -49,7 +50,7 @@ const props = defineProps<{
 
 const route = useRoute();
 const router = useRouter();
-const { useMobileInterface } = useDeviceLayout();
+const { isMobile, isCompactDesktop, useMobileInterface } = useDeviceLayout();
 const examsStore = useExamsStore();
 const questionsStore = useQuestionsStore();
 const sessionStore = useSessionStore();
@@ -65,10 +66,16 @@ const elapsedSec = ref(0);
 const remainingSec = ref(0);
 const viewStyle = ref<PracticeViewStyle>('single');
 const sheetOpen = ref(false);
+const pcSheetOpen = ref(!isCompactDesktop.value);
 const onlyWrong = ref(false);
 const printModalOpen = ref(false);
 const swipeAreaRef = ref<HTMLElement | null>(null);
+const pcSwipeAreaRef = ref<HTMLElement | null>(null);
 const questionRendererRef = ref<InstanceType<typeof QuestionRenderer> | null>(null);
+
+watch(isCompactDesktop, (compact) => {
+  pcSheetOpen.value = !compact;
+});
 
 let timerHandle: number | null = null;
 let saveTimer: number | null = null;
@@ -460,9 +467,10 @@ function handleToggleDoubt(item: ExamItem) {
 
 useKeyboardShortcuts({
   isDisabled: () =>
-    useMobileInterface.value ||
+    isMobile.value ||
     Boolean(props.shortcutModalOpen) ||
-    exam.value?.status !== 'in_progress',
+    exam.value?.status !== 'in_progress' ||
+    sheetOpen.value,
   onSelectChoice: (label) => {
     const it = currentItem.value;
     if (!it) return;
@@ -489,6 +497,7 @@ useKeyboardShortcuts({
   onShowHelp: () => undefined,
   onEscape: () => {
     sheetOpen.value = false;
+    if (isCompactDesktop.value) pcSheetOpen.value = false;
   },
 });
 
@@ -499,6 +508,17 @@ useSwipeNavigation({
     exam.value?.status === 'in_progress' &&
     viewStyle.value === 'single' &&
     !sheetOpen.value,
+  onSwipeLeft: () => goToIndex(currentIndex.value + 1),
+  onSwipeRight: () => goToIndex(currentIndex.value - 1),
+});
+
+useSwipeNavigation({
+  targetRef: pcSwipeAreaRef,
+  enabled: () =>
+    !useMobileInterface.value &&
+    exam.value?.status === 'in_progress' &&
+    viewStyle.value === 'single' &&
+    !(isCompactDesktop.value && pcSheetOpen.value),
   onSwipeLeft: () => goToIndex(currentIndex.value + 1),
   onSwipeRight: () => goToIndex(currentIndex.value - 1),
 });
@@ -687,8 +707,8 @@ onUnmounted(() => {
           </div>
         </header>
 
-        <div ref="swipeAreaRef" class="flex-1 overflow-y-auto px-3.5 pt-4 pb-24">
-          <div v-if="viewStyle === 'single' && currentItem" class="mx-auto max-w-2xl space-y-3">
+        <div ref="swipeAreaRef" class="flex-1 overflow-y-auto px-3.5 md:px-6 pt-4 pb-24">
+          <div v-if="viewStyle === 'single' && currentItem" class="mx-auto max-w-2xl md:max-w-3xl space-y-3">
             <div class="flex items-center justify-between text-xs" style="color: var(--text-muted)">
               <span v-if="currentItem.sectionTitle">{{ currentItem.sectionTitle }}</span>
               <span v-else>考试作答中</span>
@@ -697,6 +717,7 @@ onUnmounted(() => {
               </span>
             </div>
             <QuestionRenderer
+              ref="questionRendererRef"
               :question="currentItem.snapshot"
               :index="currentIndex"
               :total="items.length"
@@ -715,7 +736,7 @@ onUnmounted(() => {
             />
           </div>
 
-          <div v-else class="mx-auto max-w-2xl space-y-4">
+          <div v-else class="mx-auto max-w-2xl md:max-w-3xl space-y-4">
             <div v-for="(it, idx) in items" :id="`exam-mobile-q-${idx}`" :key="it.id" class="space-y-1.5">
               <div class="flex items-center justify-between text-[11px]" style="color: var(--text-muted)">
                 <span>{{ it.sectionTitle || `第 ${idx + 1} 题` }}</span>
@@ -747,7 +768,7 @@ onUnmounted(() => {
           class="safe-pb fixed right-0 bottom-0 left-0 z-30 border-t"
           style="background-color: var(--bg-surface); border-color: var(--border-subtle)"
         >
-          <div class="grid h-14 grid-cols-5 items-center px-1 text-[11px] font-medium">
+          <div class="mx-auto grid h-14 max-w-2xl grid-cols-5 items-center px-1 text-[11px] font-medium">
             <button
               type="button"
               :disabled="currentIndex <= 0"
@@ -852,10 +873,24 @@ onUnmounted(() => {
                 <SquareStack v-else class="h-3.5 w-3.5" />
                 <span>{{ viewStyle === 'single' ? '整卷视图' : '逐题视图' }}</span>
               </button>
+              <button
+                type="button"
+                data-testid="btn-toggle-exam-sheet"
+                class="inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium"
+                :style="{
+                  backgroundColor: pcSheetOpen ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                  borderColor: pcSheetOpen ? 'var(--accent-border)' : 'var(--border-subtle)',
+                  color: pcSheetOpen ? 'var(--accent)' : 'var(--text-secondary)',
+                }"
+                @click="pcSheetOpen = !pcSheetOpen"
+              >
+                <LayoutGrid class="h-3.5 w-3.5" />
+                <span>答题卡</span>
+              </button>
             </div>
           </header>
 
-          <div class="flex-1 overflow-y-auto px-6 py-6">
+          <div ref="pcSwipeAreaRef" class="flex-1 overflow-y-auto px-6 py-6">
             <div
               v-if="viewStyle === 'single' && currentItem"
               class="mx-auto space-y-4 transition-all"
@@ -955,17 +990,36 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <!-- PC Right Sidebar Answer Sheet -->
+        <!-- PC Right Sidebar Answer Sheet (overlay drawer on Tablet Landscape) -->
+        <div
+          v-if="isCompactDesktop && pcSheetOpen"
+          class="fixed inset-0 z-40 bg-black/35"
+          @click="pcSheetOpen = false"
+        />
         <aside
-          class="w-72 shrink-0 overflow-y-auto border-l p-5"
+          v-if="pcSheetOpen"
+          class="shrink-0 overflow-y-auto border-l p-5"
+          :class="isCompactDesktop ? 'fixed inset-y-0 right-0 z-50 w-[300px] shadow-xl' : 'w-72'"
           style="background-color: var(--bg-surface); border-color: var(--border-subtle)"
+          data-testid="pc-exam-right-sheet"
         >
+          <div v-if="isCompactDesktop" class="mb-3 flex items-center justify-between">
+            <span class="text-xs font-semibold uppercase" style="color: var(--text-muted)">考试答题卡</span>
+            <button
+              type="button"
+              class="rounded-md p-1 opacity-70 hover:opacity-100"
+              aria-label="收起答题卡"
+              @click="pcSheetOpen = false"
+            >
+              <X class="h-4 w-4" />
+            </button>
+          </div>
           <AnswerSheetGrid
             v-if="syntheticSession"
             :session="syntheticSession"
             :questions="syntheticQuestions"
             :progress-map="questionsStore.progressMap"
-            @jump="goToIndex"
+            @jump="(idx) => { goToIndex(idx); if (isCompactDesktop) pcSheetOpen = false; }"
             @submit-exam="handleSubmitExam"
           />
         </aside>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import {
   ArrowLeft,
@@ -8,9 +8,11 @@ import {
   ChevronRight,
   ClipboardCheck,
   HelpCircle,
+  LayoutGrid,
   LayoutList,
   Shuffle,
   SquareStack,
+  X,
 } from 'lucide-vue-next';
 import QuestionRenderer from '@/components/shared/QuestionRenderer.vue';
 import AnalysisPanel from '@/components/shared/AnalysisPanel.vue';
@@ -20,8 +22,10 @@ import PcRelationDrawer from './PcRelationDrawer.vue';
 import type { PracticeMode, Question, ResolvedRelation } from '@/types/models';
 import { useSessionStore } from '@/stores/session';
 import { useQuestionsStore } from '@/stores/questions';
+import { useDeviceLayout } from '@/composables/useDeviceLayout';
 import { useQuizEngine } from '@/composables/useQuizEngine';
 import { useKeyboardShortcuts } from '@/composables/useKeyboardShortcuts';
+import { useSwipeNavigation } from '@/composables/useSwipeNavigation';
 
 const props = defineProps<{
   modalBlocked?: boolean;
@@ -35,10 +39,17 @@ const emit = defineEmits<{
 const router = useRouter();
 const sessionStore = useSessionStore();
 const questionsStore = useQuestionsStore();
+const { isCompactDesktop } = useDeviceLayout();
 const engine = useQuizEngine();
 
 const activeRelation = ref<ResolvedRelation | null>(null);
 const questionRendererRef = ref<InstanceType<typeof QuestionRenderer> | null>(null);
+const swipeAreaRef = ref<HTMLElement | null>(null);
+const rightSheetOpen = ref(!isCompactDesktop.value);
+
+watch(isCompactDesktop, (compact) => {
+  rightSheetOpen.value = !compact;
+});
 
 const session = computed(() => sessionStore.activeSession);
 const questions = computed(() => sessionStore.activeQuestions);
@@ -78,10 +89,26 @@ async function handleOverrideFillCorrect(q: Question) {
 
 function handleSheetJump(idx: number) {
   void engine.goTo(idx);
+  if (isCompactDesktop.value) {
+    rightSheetOpen.value = false;
+  }
   if (session.value?.viewStyle === 'paper') {
     document.getElementById(`paper-q-${idx}`)?.scrollIntoView({ behavior: 'smooth' });
   }
 }
+
+useSwipeNavigation({
+  targetRef: swipeAreaRef,
+  enabled: () =>
+    Boolean(session.value) &&
+    session.value?.viewStyle === 'single' &&
+    !isExamReport.value &&
+    !props.modalBlocked &&
+    !activeRelation.value &&
+    !(isCompactDesktop.value && rightSheetOpen.value),
+  onSwipeLeft: () => void engine.goNext(),
+  onSwipeRight: () => void engine.goPrev(),
+});
 
 useKeyboardShortcuts({
   isDisabled: () => Boolean(props.modalBlocked) || isExamReport.value,
@@ -149,6 +176,7 @@ useKeyboardShortcuts({
   onShowHelp: () => emit('openShortcuts'),
   onEscape: () => {
     activeRelation.value = null;
+    if (isCompactDesktop.value) rightSheetOpen.value = false;
   },
 });
 
@@ -245,6 +273,23 @@ const modeTabs: Array<{ key: PracticeMode; label: string }> = [
           </button>
 
           <button
+            v-if="!isExamReport"
+            type="button"
+            data-testid="btn-toggle-right-sheet"
+            class="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 text-xs font-medium"
+            :style="{
+              backgroundColor: rightSheetOpen ? 'var(--accent-soft)' : 'var(--bg-surface)',
+              borderColor: rightSheetOpen ? 'var(--accent-border)' : 'var(--border-subtle)',
+              color: rightSheetOpen ? 'var(--accent)' : 'var(--text-secondary)',
+            }"
+            title="显示 / 收起右侧答题卡"
+            @click="rightSheetOpen = !rightSheetOpen"
+          >
+            <LayoutGrid class="h-3.5 w-3.5" />
+            <span>答题卡</span>
+          </button>
+
+          <button
             type="button"
             class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border"
             style="border-color: var(--border-subtle); color: var(--text-muted)"
@@ -257,7 +302,7 @@ const modeTabs: Array<{ key: PracticeMode; label: string }> = [
       </header>
 
       <!-- Scrollable Reading Area (widened automatically for composite split-screen) -->
-      <div class="flex-1 overflow-y-auto px-6 py-7">
+      <div ref="swipeAreaRef" class="flex-1 overflow-y-auto px-6 py-7">
         <div
           class="mx-auto space-y-5 transition-all"
           :class="
@@ -422,20 +467,43 @@ const modeTabs: Array<{ key: PracticeMode; label: string }> = [
       </div>
     </div>
 
-    <!-- Right Persistent Answer Sheet Column -->
+    <!-- Right Answer Sheet: inline persistent on >=1280px, slide-in drawer on compact tablet landscape -->
+    <div
+      v-if="!isExamReport && isCompactDesktop && rightSheetOpen"
+      class="fixed inset-0 z-40 bg-black/35"
+      data-testid="pc-right-sheet-backdrop"
+      @click="rightSheetOpen = false"
+    />
     <aside
-      v-if="!isExamReport"
+      v-if="!isExamReport && rightSheetOpen"
       class="shrink-0 overflow-y-auto border-l p-4 transition-all"
-      :class="activeRelation ? 'w-[250px]' : 'w-[285px] xl:w-[305px]'"
+      :class="
+        isCompactDesktop
+          ? 'fixed inset-y-0 right-0 z-50 w-[300px] shadow-xl'
+          : activeRelation
+            ? 'w-[250px]'
+            : 'w-[285px] xl:w-[305px]'
+      "
       style="
         background-color: var(--bg-surface);
         border-color: var(--border-subtle);
       "
       data-testid="pc-right-sheet"
     >
-      <h2 class="mb-3 text-xs font-semibold tracking-wide uppercase" style="color: var(--text-muted)">
-        答题卡
-      </h2>
+      <div class="mb-3 flex items-center justify-between">
+        <h2 class="text-xs font-semibold tracking-wide uppercase" style="color: var(--text-muted)">
+          答题卡
+        </h2>
+        <button
+          v-if="isCompactDesktop"
+          type="button"
+          class="rounded-md p-1 opacity-70 hover:opacity-100"
+          aria-label="收起答题卡"
+          @click="rightSheetOpen = false"
+        >
+          <X class="h-4 w-4" />
+        </button>
+      </div>
       <AnswerSheetGrid
         :session="session"
         :questions="questions"

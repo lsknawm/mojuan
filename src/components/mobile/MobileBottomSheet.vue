@@ -30,7 +30,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKey));
       @click.self="emit('close')"
     >
       <div
-        class="safe-pb flex max-h-[84dvh] w-full flex-col rounded-t-2xl border-t"
+        class="safe-pb flex max-h-[84dvh] w-full flex-col rounded-t-2xl border-t md:mx-auto md:mb-6 md:max-w-2xl md:rounded-2xl md:border"
         style="
           background-color: var(--bg-surface);
           border-color: var(--border-subtle);

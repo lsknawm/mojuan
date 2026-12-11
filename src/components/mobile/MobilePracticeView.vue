@@ -25,6 +25,8 @@ import MobileBottomSheet from './MobileBottomSheet.vue';
 import type { PracticeMode, Question, ResolvedRelation } from '@/types/models';
 import { useSessionStore } from '@/stores/session';
 import { useQuestionsStore } from '@/stores/questions';
+import { useDeviceLayout } from '@/composables/useDeviceLayout';
+import { useKeyboardShortcuts } from '@/composables/useKeyboardShortcuts';
 import { useQuizEngine } from '@/composables/useQuizEngine';
 import { useSwipeNavigation } from '@/composables/useSwipeNavigation';
 import { formatDuration } from '@/utils/id';
@@ -36,9 +38,11 @@ const emit = defineEmits<{
 const router = useRouter();
 const sessionStore = useSessionStore();
 const questionsStore = useQuestionsStore();
+const { isTablet } = useDeviceLayout();
 const engine = useQuizEngine();
 
 const swipeAreaRef = ref<HTMLElement | null>(null);
+const questionRendererRef = ref<InstanceType<typeof QuestionRenderer> | null>(null);
 const sheetOpen = ref(false);
 const activeRelation = ref<ResolvedRelation | null>(null);
 
@@ -102,6 +106,80 @@ function handleSheetJump(idx: number) {
     document.getElementById(`mobile-paper-q-${idx}`)?.scrollIntoView({ behavior: 'smooth' });
   }
 }
+
+useKeyboardShortcuts({
+  isDisabled: () =>
+    !isTablet.value ||
+    !session.value ||
+    isExamReport.value ||
+    sheetOpen.value ||
+    Boolean(activeRelation.value),
+  onSelectChoice: (label) => {
+    const q = currentQ.value;
+    if (!q) return;
+    if (q.type === 'composite') {
+      questionRendererRef.value?.selectActiveSubOption(label);
+      return;
+    }
+    if (q.type === 'single' || q.type === 'multiple' || q.type === 'judge') {
+      void engine.selectChoiceOption(q, label);
+    }
+  },
+  onEnter: () => {
+    const q = currentQ.value;
+    const s = session.value;
+    if (!q || !s) return;
+    const st = s.answers[q.id];
+    if (s.mode === 'practice' && !st?.submitted) {
+      if (q.type === 'multiple') {
+        void engine.confirmMultipleChoice(q);
+        return;
+      }
+      if (q.type === 'fill') {
+        const vals = Array.isArray(st?.userAnswer)
+          ? st.userAnswer
+          : [String(st?.userAnswer ?? '')];
+        void engine.submitFillAnswer(q, vals);
+        return;
+      }
+      if (q.type === 'matching' || q.type === 'ordering' || q.type === 'composite') {
+        const vals = Array.isArray(st?.userAnswer)
+          ? st.userAnswer
+          : q.type === 'ordering'
+            ? (q.options ?? []).map((o) => o.label.toUpperCase())
+            : [];
+        void engine.submitStructuredAnswer(q, vals, st?.subSelfEvals);
+        return;
+      }
+    }
+    void engine.goNext();
+  },
+  onPrev: () => void engine.goPrev(),
+  onNext: () => void engine.goNext(),
+  onPrevSubQuestion: () => {
+    questionRendererRef.value?.stepSubQuestion(-1);
+  },
+  onNextSubQuestion: () => {
+    questionRendererRef.value?.stepSubQuestion(1);
+  },
+  onToggleAnalysis: () => {
+    const q = currentQ.value;
+    if (q) void sessionStore.toggleRevealAnalysis(q.id);
+  },
+  onToggleStar: () => {
+    const q = currentQ.value;
+    if (q) void engine.toggleStar(q);
+  },
+  onToggleDoubt: () => {
+    const q = currentQ.value;
+    if (q) void engine.toggleDoubt(q);
+  },
+  onShowHelp: () => undefined,
+  onEscape: () => {
+    sheetOpen.value = false;
+    activeRelation.value = null;
+  },
+});
 
 useSwipeNavigation({
   targetRef: swipeAreaRef,
@@ -226,8 +304,13 @@ const modeTabs: Array<{ key: PracticeMode; label: string }> = [
     <!-- Scrollable Swipeable Stage -->
     <div
       ref="swipeAreaRef"
-      class="mx-auto w-full max-w-2xl flex-1 px-3.5 py-4"
-      :class="!isExamReport ? 'pb-24' : 'pb-8'"
+      class="mx-auto w-full max-w-2xl flex-1 px-3.5 py-4 md:px-6"
+      :class="[
+        !isExamReport ? 'pb-24' : 'pb-8',
+        currentQ?.type === 'composite' && session.viewStyle === 'single'
+          ? 'md:max-w-5xl'
+          : 'md:max-w-3xl',
+      ]"
     >
       <!-- Exam Submit Banner (when in Exam mode) -->
       <div
@@ -267,6 +350,7 @@ const modeTabs: Array<{ key: PracticeMode; label: string }> = [
       <!-- Single Question View -->
       <template v-else-if="session.viewStyle === 'single' && currentQ">
         <QuestionRenderer
+          ref="questionRendererRef"
           :question="currentQ"
           :index="session.currentIndex"
           :total="questions.length"

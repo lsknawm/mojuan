@@ -29,6 +29,7 @@ export function useDeviceLayout() {
   const effectiveLayout = computed<'pc' | 'tablet' | 'mobile'>(() => {
     const pref = settingsStore.settings.layoutPreference;
     if (pref === 'pc') return 'pc';
+    if (pref === 'tablet') return 'tablet';
     if (pref === 'mobile') return 'mobile';
     if (windowWidth.value >= 1024) return 'pc';
     if (windowWidth.value < 768) return 'mobile';
@@ -38,6 +39,9 @@ export function useDeviceLayout() {
   const isPc = computed(() => effectiveLayout.value === 'pc');
   const isTablet = computed(() => effectiveLayout.value === 'tablet');
   const isMobile = computed(() => effectiveLayout.value === 'mobile');
+  const isCompactDesktop = computed(
+    () => effectiveLayout.value === 'pc' && windowWidth.value < 1280,
+  );
   const useMobileInterface = computed(() => effectiveLayout.value !== 'pc');
 
   return {
@@ -46,6 +50,7 @@ export function useDeviceLayout() {
     isPc,
     isTablet,
     isMobile,
+    isCompactDesktop,
     useMobileInterface,
   };
 }

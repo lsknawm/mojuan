@@ -74,7 +74,7 @@ function isActivePath(path: string): boolean {
     <!-- Top Compact Header (hidden during full-screen immersive practice / exam take) -->
     <header
       v-if="!isFullScreenRoute"
-      class="safe-pt sticky top-0 z-30 flex h-13 shrink-0 items-center justify-between border-b px-4"
+      class="safe-pt sticky top-0 z-30 flex h-13 shrink-0 items-center justify-between border-b px-4 md:px-6"
       style="
         background-color: var(--bg-surface);
         border-color: var(--border-subtle);
@@ -165,7 +165,7 @@ function isActivePath(path: string): boolean {
       "
       data-testid="mobile-bottom-nav"
     >
-      <div class="grid h-14 grid-cols-5">
+      <div class="mx-auto grid h-14 max-w-xl grid-cols-5">
         <button
           v-for="tab in tabs"
           :key="tab.path"

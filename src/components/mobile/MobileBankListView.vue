@@ -267,7 +267,7 @@ async function handleDeleteBank(bank: QuestionBank) {
 </script>
 
 <template>
-  <div class="mx-auto w-full max-w-2xl space-y-4 px-4 py-4" data-testid="mobile-bank-list-view">
+  <div class="mx-auto w-full max-w-4xl space-y-4 px-4 py-4 md:px-6 md:py-5" data-testid="mobile-bank-list-view">
     <!-- Top Quick Actions -->
     <div class="flex items-center justify-between gap-2">
       <div>
@@ -567,13 +567,17 @@ async function handleDeleteBank(bank: QuestionBank) {
           空文件夹：点任意题库卡片右上角「⋯」即可一键移入
         </div>
 
-        <template v-else-if="!section.folder?.collapsed">
+        <div
+          v-else-if="!section.folder?.collapsed"
+          class="grid grid-cols-1 gap-3 md:grid-cols-2"
+          data-testid="mobile-bank-card-grid"
+        >
           <div
             v-for="bank in section.banks"
             :key="bank.id"
             data-testid="bank-card"
             :data-bank-id="bank.id"
-            class="surface-card p-4"
+            class="surface-card flex flex-col justify-between p-4"
           >
             <div class="flex items-start justify-between gap-2">
               <div class="min-w-0 flex-1">
@@ -680,7 +684,7 @@ async function handleDeleteBank(bank: QuestionBank) {
               </button>
             </div>
           </div>
-        </template>
+        </div>
       </div>
     </div>
 

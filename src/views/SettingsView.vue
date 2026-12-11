@@ -12,6 +12,7 @@ import {
   Shield,
   Smartphone,
   Sun,
+  Tablet,
   Upload,
 } from 'lucide-vue-next';
 import AppSelect from '@/components/shared/AppSelect.vue';
@@ -157,8 +158,9 @@ async function handleResetPersonalData() {
 
 const layoutOptions: Array<{ key: LayoutPreference; label: string }> = [
   { key: 'auto', label: '自动适配' },
-  { key: 'pc', label: '强制 PC 端' },
-  { key: 'mobile', label: '强制移动端' },
+  { key: 'pc', label: '桌面三栏' },
+  { key: 'tablet', label: '平板触控' },
+  { key: 'mobile', label: '手机触控' },
 ];
 </script>
 
@@ -317,13 +319,13 @@ const layoutOptions: Array<{ key: LayoutPreference; label: string }> = [
         <div class="border-t pt-4" style="border-color: var(--border-subtle)">
           <div class="mb-2 flex items-center justify-between">
             <div>
-              <div class="text-sm font-medium" style="color: var(--text-primary)">双端交互模式</div>
+              <div class="text-sm font-medium" style="color: var(--text-primary)">多端自适应布局</div>
               <div class="text-xs" style="color: var(--text-muted)">
-                自动适配：≥1024px 使用三栏 PC 界面，&lt;768px 使用触控移动端界面
+                自动适配：≥1280px 桌面三栏 · 1024~1279px 平板横屏 · 768~1023px 平板竖屏双列 · &lt;768px 手机单列
               </div>
             </div>
           </div>
-          <div class="grid grid-cols-3 gap-2" data-testid="layout-switcher">
+          <div class="grid grid-cols-2 gap-2 sm:grid-cols-4" data-testid="layout-switcher">
             <button
               v-for="opt in layoutOptions"
               :key="opt.key"
@@ -347,6 +349,7 @@ const layoutOptions: Array<{ key: LayoutPreference; label: string }> = [
               @click="settingsStore.setLayoutPreference(opt.key)"
             >
               <Monitor v-if="opt.key === 'pc'" class="h-3.5 w-3.5" />
+              <Tablet v-else-if="opt.key === 'tablet'" class="h-3.5 w-3.5" />
               <Smartphone v-else-if="opt.key === 'mobile'" class="h-3.5 w-3.5" />
               <span>{{ opt.label }}</span>
             </button>

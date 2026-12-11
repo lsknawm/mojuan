@@ -39,7 +39,7 @@ export type RelationKind = 'similar' | 'confusing' | 'prerequisite';
 
 export type ThemeMode = 'light' | 'dark';
 
-export type LayoutPreference = 'auto' | 'pc' | 'mobile';
+export type LayoutPreference = 'auto' | 'pc' | 'tablet' | 'mobile';
 
 export type QuestionProgressStatus = 'unanswered' | 'correct' | 'wrong' | 'fuzzy';
 

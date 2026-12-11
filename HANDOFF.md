@@ -125,7 +125,7 @@
   - 通过 `AppSettings.bankFolders` 与 `bankFolderMap` 按用户隔离并云端持久化文件夹配置，兼容公共题库与私有题库归类；
   - **PC 端**：支持新建/重命名/折叠/解散文件夹、卡片按住直接拖入文件夹分组或顶部文件夹标签、文件夹标签之间相互拖动排序，以及卡片内 `<AppSelect>` 快捷移动；**移动端**：支持文件夹过滤条、一键归类/新建并移入 Bottom Sheet 与上下排序管理。
 
-### 里程碑 12（最新上线）：P1+P2 备考冲刺全套能力
+### 里程碑 12：P1+P2 备考冲刺全套能力
 - **150 分制 / 按题型分值模板 & 收件箱一键组卷开考**（[CreateExamModal.vue](./src/components/shared/CreateExamModal.vue)、[QuestionInboxPanel.vue](./src/components/shared/QuestionInboxPanel.vue)）：
   - `CreateExamModal` 题型筛选项扩展至全部 8 类，新增 **100 分均分 / 150 分均分 / 考研数学 150 分 / 408 专业课 150 分 / 考研英语 100 分 / 自定义按题型配分**，直接生成每题精确分值 `items[].points` + `totalScore`；
   - 外部推题收件箱待审核批次新增 **「转入并生成模考卷」**（入库后智能推断 150/100 分与限时并直达考场）与顶部 **「清理已处理历史」**（`POST /api/v1/inbox/cleanup` 一键清空零待审历史批次）。
@@ -136,7 +136,15 @@
   - 新增 `GET /api/v1/stats/overview` 聚合近 84 天（UTC+8）刷题活跃度、连续打卡天数、今日待复习数、高频考点正确率及近 20 场模考得分率曲线；零第三方图表依赖（纯 CSS/SVG 热力图与折线图），点击知识点即可直达专项练题。
 - **A4 打印 / 导出 PDF 试卷引擎 & 新题型 PC 全键盘快捷键**（[src/utils/printPaper.ts](./src/utils/printPaper.ts)、[PrintPaperModal.vue](./src/components/shared/PrintPaperModal.vue)、[useKeyboardShortcuts.ts](./src/composables/useKeyboardShortcuts.ts)、[QuestionRenderer.vue](./src/components/shared/QuestionRenderer.vue)、[PcPracticeView.vue](./src/components/pc/PcPracticeView.vue)、[ExamTakeView.vue](./src/views/ExamTakeView.vue)）：
   - 支持题库、错题本、考试中心与成绩复盘页一键导出 A4 排版纯题目卷（简答题自动留空行）或含解析卷（卷尾附录/紧跟题后），未交卷试卷强制隐藏答案防止泄题；
-  - PC 快捷键扩展 `1~9`（`A~I`）与 `A~G`、复合题 `[` / `]` 切换激活小题、及 `Enter` 提交匹配/排序/复合题；[public/sw.js](./public/sw.js) 缓存名升至 `mojuan-cache-v11`。
+  - PC 快捷键扩展 `1~9`（`A~I`）与 `A~G`、复合题 `[` / `]` 切换激活小题、及 `Enter` 提交匹配/排序/复合题。
+
+### 里程碑 13（最新上线）：平板竖屏与横屏深度适配（iPad / 折叠屏）
+- **四段自适应布局与显式平板模式**（[useDeviceLayout.ts](./src/composables/useDeviceLayout.ts)、[SettingsView.vue](./src/views/SettingsView.vue)）：
+  - 完整划分 **`<768px` 手机单列 · `768~1023px` 平板竖屏双列触控 · `1024~1279px` 平板横屏紧凑桌面 · `≥1280px` 桌面完整三栏**，`LayoutPreference` 扩展 `'tablet'` 选项。
+- **平板竖屏（`768~1023px`）专项优化**（[MobileShell.vue](./src/components/mobile/MobileShell.vue)、[MobileBankListView.vue](./src/components/mobile/MobileBankListView.vue)、[MobileManageCardsView.vue](./src/components/mobile/MobileManageCardsView.vue)、[MobilePracticeView.vue](./src/components/mobile/MobilePracticeView.vue)、[MobileBottomSheet.vue](./src/components/mobile/MobileBottomSheet.vue)、[AppSelect.vue](./src/components/shared/AppSelect.vue)）：
+  - 题库首页与整理列表自动切换为 `md:grid-cols-2` 双列卡片流，主舞台放宽至 `max-w-3xl`/`max-w-4xl`（复合阅读放宽至 `max-w-5xl`），底栏导航居中收缩为 `max-w-xl`，弹出抽屉居中浮窗化（`md:max-w-2xl`），并支持外接蓝牙键盘快捷键。
+- **平板横屏（`1024~1279px`）专项优化与触控滑动修复**（[PcShell.vue](./src/components/pc/PcShell.vue)、[PcPracticeView.vue](./src/components/pc/PcPracticeView.vue)、[ExamTakeView.vue](./src/views/ExamTakeView.vue)、[useSwipeNavigation.ts](./src/composables/useSwipeNavigation.ts)）：
+  - 左侧栏默认收起为 64px 窄轨、右侧答题卡默认收起并以滑出式遮罩抽屉展开（含头部切换开关），释放完整作答阅读宽度；修复 `useSwipeNavigation` 对 `v-if` 动态挂载舞台容器的响应监听问题，使横屏触控与练习/考试页左右滑动切题顺畅可用；[public/sw.js](./public/sw.js) 缓存名升至 `mojuan-cache-v12`。
 
 ---
 
@@ -338,7 +346,7 @@ sqlite3 /opt/quiz-apps/kaoshibao-data/mojuan.db ".backup '/tmp/mojuan-backup-$(d
 3. **Node 22 ESM 文件后缀**：服务端测试/临时运行文件必须以 `.mjs` 或 `.js` 结尾（如 `/tmp/mojuan-api.new.mjs`），否则 Node 报 `ERR_UNKNOWN_FILE_EXTENSION`。
 4. **低内存服务器构建**：机器物理内存仅 `1.6 GiB`（配 `2 GiB` Swap），在服务器直接执行 Vite / TypeScript 构建务必带上 `NODE_OPTIONS="--max-old-space-size=1024"`（`deploy-local.sh` 已内置）。
 5. **UI 组件规范**：`src/` 内禁止出现原生 `<select>` 标签，所有下拉选择器一律使用 [AppSelect.vue](./src/components/shared/AppSelect.vue)。
-6. **PWA 缓存刷新**：修改前端静态资源结构后，应同步递增 [public/sw.js](./public/sw.js) 的 `CACHE_NAME`（当前为 `mojuan-cache-v11`），避免客户端停留在旧缓存。
+6. **PWA 缓存刷新**：修改前端静态资源结构后，应同步递增 [public/sw.js](./public/sw.js) 的 `CACHE_NAME`（当前为 `mojuan-cache-v12`），避免客户端停留在旧缓存。
 7. **Nginx 端口头保留**：保持 `/etc/nginx/conf.d/quiz-apps.conf` 第 17 行为 `proxy_set_header Host $http_host;`，切勿回退为 `$host`（否则会丢失 `:3001`，导致外部 Task 拉取 `imageUrls` 时落到 80 端口 404）。
 
 ---
@@ -348,6 +356,7 @@ sqlite3 /opt/quiz-apps/kaoshibao-data/mojuan.db ".backup '/tmp/mojuan-backup-$(d
 1. **已完成（线上已跑通）**：
    - 720 道 408 历年真题单选题文字解析已全部补写完毕；
    - **P0** 每日 `03:30` WAL 热备（[`ops/backup-mojuan.sh`](./ops/backup-mojuan.sh)）、首屏路由懒加载与 Gzip 压缩、题库文件夹拖拽归类均已上线；
-   - **P1+P2** 150 分制/按题型模板模考、收件箱一键组卷与清理历史、遗忘曲线周期复习、备考数据看板、A4 PDF 打印与新题型 PC 快捷键均已上线。
+   - **P1+P2** 150 分制/按题型模板模考、收件箱一键组卷与清理历史、遗忘曲线周期复习、备考数据看板、A4 PDF 打印与新题型 PC 快捷键均已上线；
+   - **平板与多端自适应** 完整适配手机单列、平板竖屏双列触控、平板横屏紧凑抽屉与桌面完整三栏。
 2. **可选运维拓展项**：
    - 为服务器绑定正式域名并配置 HTTPS 证书，以解锁浏览器在移动端/桌面的完整 PWA 桌面应用安装能力。

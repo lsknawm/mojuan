@@ -1,5 +1,5 @@
 import type { Ref } from 'vue';
-import { onMounted, onUnmounted } from 'vue';
+import { onUnmounted, watch } from 'vue';
 
 export interface SwipeNavigationOptions {
   targetRef: Ref<HTMLElement | null>;
@@ -39,6 +39,7 @@ export function useSwipeNavigation(options: SwipeNavigationOptions) {
   let startX = 0;
   let startY = 0;
   let tracking = false;
+  let attachedEl: HTMLElement | null = null;
 
   function onTouchStart(e: TouchEvent) {
     if (options.enabled && !options.enabled()) return;
@@ -68,17 +69,31 @@ export function useSwipeNavigation(options: SwipeNavigationOptions) {
     }
   }
 
-  onMounted(() => {
-    const el = options.targetRef.value;
-    if (!el) return;
-    el.addEventListener('touchstart', onTouchStart, { passive: true });
-    el.addEventListener('touchend', onTouchEnd, { passive: true });
-  });
-
-  onUnmounted(() => {
-    const el = options.targetRef.value;
+  function detach(el: HTMLElement | null) {
     if (!el) return;
     el.removeEventListener('touchstart', onTouchStart);
     el.removeEventListener('touchend', onTouchEnd);
+    if (attachedEl === el) attachedEl = null;
+  }
+
+  function attach(el: HTMLElement | null) {
+    if (!el) return;
+    el.addEventListener('touchstart', onTouchStart, { passive: true });
+    el.addEventListener('touchend', onTouchEnd, { passive: true });
+    attachedEl = el;
+  }
+
+  const stopWatch = watch(
+    options.targetRef,
+    (nextEl, prevEl) => {
+      detach(prevEl ?? attachedEl);
+      attach(nextEl);
+    },
+    { immediate: true },
+  );
+
+  onUnmounted(() => {
+    stopWatch();
+    detach(attachedEl);
   });
 }

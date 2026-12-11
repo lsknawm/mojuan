@@ -433,7 +433,7 @@ const typeLabel: Record<QuestionType, string> = QUESTION_TYPE_SHORT_LABELS;
 </script>
 
 <template>
-  <div class="mx-auto w-full max-w-2xl space-y-3 px-4 py-4" data-testid="mobile-manage-cards-view">
+  <div class="mx-auto w-full max-w-4xl space-y-3 px-4 py-4 md:px-6 md:py-5" data-testid="mobile-manage-cards-view">
     <div class="flex items-center justify-between gap-2">
       <h1 class="text-lg font-semibold" style="color: var(--text-primary)">题目整理</h1>
       <div class="flex items-center gap-1.5">
@@ -671,7 +671,7 @@ const typeLabel: Record<QuestionType, string> = QUESTION_TYPE_SHORT_LABELS;
     </div>
 
     <!-- Card Stream -->
-    <div class="space-y-2.5">
+    <div class="grid grid-cols-1 gap-2.5 md:grid-cols-2" data-testid="mobile-manage-card-grid">
       <div
         v-for="q in visibleQuestions"
         :key="q.id"

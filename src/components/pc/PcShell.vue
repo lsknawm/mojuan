@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import {
   BookMarked,
@@ -16,6 +16,7 @@ import {
   Settings,
   Sun,
 } from 'lucide-vue-next';
+import { useDeviceLayout } from '@/composables/useDeviceLayout';
 import { useAuthStore } from '@/stores/auth';
 import { resetAllStores } from '@/stores/bootstrap';
 import { useExamsStore } from '@/stores/exams';
@@ -30,6 +31,7 @@ const emit = defineEmits<{
 
 const route = useRoute();
 const router = useRouter();
+const { isCompactDesktop } = useDeviceLayout();
 const authStore = useAuthStore();
 const examsStore = useExamsStore();
 const inboxStore = useInboxStore();
@@ -37,7 +39,25 @@ const settingsStore = useSettingsStore();
 const questionsStore = useQuestionsStore();
 const sessionStore = useSessionStore();
 
-const collapsed = computed(() => settingsStore.settings.sidebarCollapsed);
+const compactCollapsedOverride = ref<boolean | null>(null);
+watch(isCompactDesktop, () => {
+  compactCollapsedOverride.value = null;
+});
+
+const collapsed = computed(() =>
+  isCompactDesktop.value
+    ? (compactCollapsedOverride.value ?? true)
+    : settingsStore.settings.sidebarCollapsed,
+);
+
+function handleToggleSidebar() {
+  if (isCompactDesktop.value) {
+    compactCollapsedOverride.value = !collapsed.value;
+    return;
+  }
+  void settingsStore.toggleSidebarCollapsed();
+}
+
 const wrongCount = computed(() => questionsStore.wrongBookQuestions.length);
 const unfinishedExams = computed(() => examsStore.unfinishedCount);
 const pendingInbox = computed(() => inboxStore.pendingCount);
@@ -89,6 +109,7 @@ async function handleLogout() {
         background-color: var(--bg-surface);
         border-color: var(--border-subtle);
       "
+      :data-collapsed="collapsed ? 'true' : 'false'"
       data-testid="pc-sidebar"
     >
       <!-- Brand Header -->
@@ -115,11 +136,12 @@ async function handleLogout() {
         </button>
         <button
           type="button"
+          data-testid="btn-toggle-sidebar"
           class="flex h-8 w-8 items-center justify-center rounded-lg transition-colors"
           :class="collapsed ? 'mx-auto' : ''"
           style="color: var(--text-muted)"
           :title="collapsed ? '展开侧边栏' : '收起侧边栏'"
-          @click="settingsStore.toggleSidebarCollapsed()"
+          @click="handleToggleSidebar"
         >
           <PanelLeftOpen v-if="collapsed" class="h-4 w-4" />
           <PanelLeftClose v-else class="h-4 w-4" />
