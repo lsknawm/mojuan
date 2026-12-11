@@ -7,6 +7,7 @@ import type { BankStats, BankVisibility, QuestionBank } from '@/types/models';
 import { createId } from '@/utils/id';
 import { useAuthStore } from './auth';
 import { useQuestionsStore } from './questions';
+import { useSettingsStore } from './settings';
 
 export const useBanksStore = defineStore('banks', () => {
   const banks = ref<QuestionBank[]>([]);
@@ -161,6 +162,10 @@ export const useBanksStore = defineStore('banks', () => {
     banks.value = banks.value.filter((b) => b.id !== bankId);
     const questionsStore = useQuestionsStore();
     questionsStore.removeLocalByBank(bankId);
+    const settingsStore = useSettingsStore();
+    if (settingsStore.bankFolderMap[bankId]) {
+      await settingsStore.moveBankToFolder(bankId, null).catch(() => {});
+    }
   }
 
   return {

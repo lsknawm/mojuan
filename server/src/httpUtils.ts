@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { gzipSync } from 'node:zlib';
 
 export class HttpError extends Error {
   status: number;
@@ -18,6 +19,28 @@ export function writeJson(
   res.statusCode = status;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.end(body);
+}
+
+export function writeJsonGzipped(
+  req: IncomingMessage,
+  res: ServerResponse,
+  status: number,
+  payload: unknown,
+): void {
+  const bodyBuf = Buffer.from(JSON.stringify(payload), 'utf8');
+  const rawAe = req.headers['accept-encoding'];
+  const acceptEncoding = Array.isArray(rawAe) ? rawAe.join(',') : (rawAe ?? '');
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Vary', 'Accept-Encoding');
+  if (bodyBuf.length >= 2048 && /\bgzip\b/i.test(acceptEncoding)) {
+    const compressed = gzipSync(bodyBuf, { level: 6 });
+    res.statusCode = status;
+    res.setHeader('Content-Encoding', 'gzip');
+    res.end(compressed);
+    return;
+  }
+  res.statusCode = status;
+  res.end(bodyBuf);
 }
 
 export function writeError(

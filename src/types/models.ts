@@ -235,6 +235,14 @@ export interface PracticeSession {
   completedAt?: number;
 }
 
+export interface BankFolder {
+  id: string;
+  name: string;
+  color?: string;
+  collapsed?: boolean;
+  createdAt: number;
+}
+
 export interface AppSettings {
   id: 'default';
   theme: ThemeMode;
@@ -247,6 +255,8 @@ export interface AppSettings {
   fontSizeScale: 'sm' | 'md' | 'lg';
   sidebarCollapsed: boolean;
   lastActiveSessionId?: string;
+  bankFolders?: BankFolder[];
+  bankFolderMap?: Record<string, string>;
 }
 
 export interface BackupPayload {

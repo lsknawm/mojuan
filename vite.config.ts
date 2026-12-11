@@ -32,7 +32,10 @@ export default defineConfig({
       output: {
         manualChunks: {
           vendor: ['vue', 'vue-router', 'pinia', 'dexie'],
-          markdown: ['markdown-it', 'katex', 'prismjs', 'dompurify'],
+          icons: ['lucide-vue-next'],
+          katex: ['katex'],
+          prism: ['prismjs'],
+          markdown: ['markdown-it', 'dompurify'],
         },
       },
     },

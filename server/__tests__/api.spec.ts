@@ -1752,7 +1752,100 @@ describe('MoJuan Pure-TS Backend API', () => {
     expect(selfEvalRes.data.exam.answers[compQ.id].subSelfEvals.sub_5).toBe('mastered');
     expect(selfEvalRes.data.exam.answers[compQ.id].scoreRatio).toBeCloseTo(0.8);
   });
+
+  it('compresses large /api/v1/bootstrap payloads with gzip and isolates bankFolders settings per user', async () => {
+    const { baseUrl } = await setupTestServer();
+    const zlib = await import('node:zlib');
+
+    const regA = await doReq(baseUrl, 'POST', '/api/v1/auth/register', undefined, {
+      username: 'folder_alice',
+      password: 'password123',
+    });
+    expect(regA.status).toBe(201);
+    const aliceToken = regA.data.token as string;
+
+    const regB = await doReq(baseUrl, 'POST', '/api/v1/auth/register', undefined, {
+      username: 'folder_bob',
+      password: 'password123',
+    });
+    expect(regB.status).toBe(201);
+    const bobToken = regB.data.token as string;
+
+    // Create a bank + >2KB question so /api/v1/bootstrap triggers gzip compression (>=2048 bytes)
+    const bankRes = await doReq(baseUrl, 'POST', '/api/v1/banks', aliceToken, {
+      name: 'Gzip 压缩压测题库',
+      category: '测试',
+    });
+    expect(bankRes.status).toBe(201);
+    const qRes = await doReq(baseUrl, 'POST', '/api/v1/questions', aliceToken, {
+      bankId: bankRes.data.bank.id,
+      type: 'short',
+      stem: `长题干压缩测试：${'x'.repeat(2400)}`,
+      answer: 'OK',
+      analysis: '详细解析文本',
+    });
+    expect(qRes.status).toBe(201);
+
+    // Persist Alice's folders + bankFolderMap (mapping both a public seed bank and custom bank IDs)
+    const aliceBootBefore = await doReq(baseUrl, 'GET', '/api/v1/bootstrap', aliceToken);
+    expect(aliceBootBefore.status).toBe(200);
+    const putRes = await doReq(baseUrl, 'PUT', '/api/v1/settings', aliceToken, {
+      ...aliceBootBefore.data.settings,
+      bankFolders: [
+        { id: 'fld_408', name: '408 真题', color: '#2563EB', collapsed: false, createdAt: 1000 },
+        { id: 'fld_math', name: '高数专练', color: '#059669', collapsed: true, createdAt: 1001 },
+      ],
+      bankFolderMap: {
+        bank_pub_math: 'fld_math',
+      },
+    });
+    expect(putRes.status).toBe(200);
+
+    // Request bootstrap with raw http.get + Accept-Encoding: gzip -> verify gzip header & gunzip JSON
+    const rawResp = await new Promise<{
+      statusCode: number;
+      headers: http.IncomingHttpHeaders;
+      body: Buffer;
+    }>((resolve, reject) => {
+      const req = http.get(
+        `${baseUrl}/api/v1/bootstrap`,
+        {
+          headers: {
+            Authorization: `Bearer ${aliceToken}`,
+            'Accept-Encoding': 'gzip',
+          },
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (c: Buffer) => chunks.push(c));
+          res.on('end', () => {
+            resolve({
+              statusCode: res.statusCode ?? 0,
+              headers: res.headers,
+              body: Buffer.concat(chunks),
+            });
+          });
+        },
+      );
+      req.on('error', reject);
+    });
+
+    expect(rawResp.statusCode).toBe(200);
+    expect(rawResp.headers['content-encoding']).toBe('gzip');
+    expect(rawResp.headers.vary).toContain('Accept-Encoding');
+
+    const aliceBootGzipped = JSON.parse(zlib.gunzipSync(rawResp.body).toString('utf8'));
+    expect(aliceBootGzipped.settings.bankFolders).toHaveLength(2);
+    expect(aliceBootGzipped.settings.bankFolderMap).toEqual({ bank_pub_math: 'fld_math' });
+
+    // Bob should have isolated empty folder settings
+    const bobBoot = await doReq(baseUrl, 'GET', '/api/v1/bootstrap', bobToken);
+    expect(bobBoot.status).toBe(200);
+    expect(bobBoot.data.settings.bankFolders ?? []).toEqual([]);
+    expect(bobBoot.data.settings.bankFolderMap ?? {}).toEqual({});
+  });
 });
+
 
 
 

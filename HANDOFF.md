@@ -104,7 +104,7 @@
   - 在「题目整理 → 外部推题收件箱」（PC 与移动端 [PcShell.vue](./src/components/pc/PcShell.vue) / [MobileShell.vue](./src/components/mobile/MobileShell.vue) 均实时展示待审核角标）支持逐题渲染公式和图片预览、单题/批量选择目标正式题库（现有或新建）并确认转入、在线微调或丢弃。
   - [public/sw.js](./public/sw.js) 缓存名升至 `mojuan-cache-v7`。
 
-### 里程碑 10（最新 `v2.4.0-ts`）：全能 8 大题型矩阵 · 音频托管（Range 206） · 逐空高亮与复合双栏阅读
+### 里程碑 10（`v2.4.0-ts`）：全能 8 大题型矩阵 · 音频托管（Range 206） · 逐空高亮与复合双栏阅读
 - **全能 8 大题型与 `A–Z` 选项支持**（[models.ts](./src/types/models.ts)、[grading.ts](./src/utils/grading.ts)、[examGrading.ts](./server/src/examGrading.ts)、[externalQuestionUtils.ts](./server/src/externalQuestionUtils.ts)）：
   - 在原有 5 种题型基础上新增 **`matching`（匹配题，如英语七选五/词库完形，支持 `matchingPrompts` 与 `matchingUnique` 去重限制）**、**`ordering`（排序题，段意/步骤重排）**、**`composite`（复合阅读/听力大题，共享材料 `stem` + `subQuestions[]` 混合支持 `single`/`multiple`/`judge`/`fill`/`short`）**；选项编号扩展至 `A–Z`（最多 26 项），`fill` 多空与 `matching`/`ordering`/`composite` 均支持逐空得分率 `scoreRatio`（0..1）与逐项判定明细 `itemResults`；`composite` 内简答小题支持独立 `subSelfEvals`（`POST /api/v1/exams/:id/self-eval` 支持 `subQuestionId`）。
   - [contentGuard.ts](./server/src/contentGuard.ts) 新增 `local_audio_path`、`missing_matching_prompts`、`missing_sub_questions` 及复合题 `小题 N：` 递归校验。
@@ -113,7 +113,17 @@
   - `questions` 与 `inbox_items` 表幂等迁移增加 `extra_json TEXT` 存储 `audioUrl`、`matchingPrompts`、`matchingUnique`、`subQuestions`。
 - **双端阅读分栏、逐空绿红高亮与全功能编辑器**：
   - [QuestionRenderer.vue](./src/components/shared/QuestionRenderer.vue) 新增顶部音频播放器、填空逐空绿红高亮、匹配题池 + `<AppSelect>` 选配与去重提示、排序题上/下调序交互，以及 `composite` 复合题（**PC 宽屏左材料/右小题独立滚动双栏对照** + **移动端可折叠阅读材料卡**）与分题解析/自评；[AnalysisPanel.vue](./src/components/shared/AnalysisPanel.vue) 等联动 `subQuestions` 解析状态。
-  - [QuestionEditorModal.vue](./src/components/shared/QuestionEditorModal.vue)、[QuestionInboxPanel.vue](./src/components/shared/QuestionInboxPanel.vue)、[PcManageTableView.vue](./src/components/pc/PcManageTableView.vue)、[MobileManageCardsView.vue](./src/components/mobile/MobileManageCardsView.vue) 与 [externalDocs.ts](./server/src/handlers/externalDocs.ts)（`GET /api/v1/ai` / `GET /api/v1/external/schema`）全面接入新题型与音频上传；[public/sw.js](./public/sw.js) 缓存名升至 `mojuan-cache-v8`。
+  - [QuestionEditorModal.vue](./src/components/shared/QuestionEditorModal.vue)、[QuestionInboxPanel.vue](./src/components/shared/QuestionInboxPanel.vue)、[PcManageTableView.vue](./src/components/pc/PcManageTableView.vue)、[MobileManageCardsView.vue](./src/components/mobile/MobileManageCardsView.vue) 与 [externalDocs.ts](./server/src/handlers/externalDocs.ts)（`GET /api/v1/ai` / `GET /api/v1/external/schema`）全面接入新题型与音频上传；修复题目管理页全选上限 50/200 与残留选中问题，新增「全选全部筛选结果」及 500 题自动分片提交（服务端上限放宽至 2000）。
+
+### 里程碑 11（最新）：P0 自动冷热备 · 路由懒加载与 Gzip · 题库拖拽文件夹归类
+- **生产每日自动 WAL 热备与媒介归档**（[ops/backup-mojuan.sh](./ops/backup-mojuan.sh)）：
+  - 使用 `sqlite3 ".backup"` 热备 `mojuan.db` 并自动校验 `PRAGMA integrity_check == ok`，连同 `uploads/` 图片/音频打包至 `/opt/quiz-apps/backups/mojuan-backup-*.tar.gz`（附 `.sha256`）并自动轮转保留 14 天；服务器配置每日 `03:30` `cron` 自动执行。
+- **首屏与传输性能优化**（[src/router/index.ts](./src/router/index.ts)、[vite.config.ts](./vite.config.ts)、[server/src/httpUtils.ts](./server/src/httpUtils.ts)、[server/src/handlers/bootstrap.ts](./server/src/handlers/bootstrap.ts)、[ops/nginx-mojuan.conf](./ops/nginx-mojuan.conf)）：
+  - 前端 9 个路由全部改为动态懒加载，并拆分 `vendor`、`icons`、`katex`、`prism`、`markdown` 独立分包消除 >500KB 大块；
+  - 后端 `/api/v1/bootstrap` 新增 `writeJsonGzipped`（`node:zlib` `gzipSync`）对大 JSON 自动响应 `Content-Encoding: gzip`，Nginx 开启 `gzip_proxied any`。
+- **题库自定义文件夹与拖拽归类（多用户云端独立同步）**（[src/types/models.ts](./src/types/models.ts)、[src/stores/settings.ts](./src/stores/settings.ts)、[BankFolderModal.vue](./src/components/shared/BankFolderModal.vue)、[PcBankListView.vue](./src/components/pc/PcBankListView.vue)、[MobileBankListView.vue](./src/components/mobile/MobileBankListView.vue)）：
+  - 通过 `AppSettings.bankFolders` 与 `bankFolderMap` 按用户隔离并云端持久化文件夹配置，兼容公共题库与私有题库归类；
+  - **PC 端**：支持新建/重命名/折叠/解散文件夹、卡片按住直接拖入文件夹分组或顶部文件夹标签、文件夹标签之间相互拖动排序，以及卡片内 `<AppSelect>` 快捷移动；**移动端**：支持文件夹过滤条、一键归类/新建并移入 Bottom Sheet 与上下排序管理；[public/sw.js](./public/sw.js) 缓存名升至 `mojuan-cache-v10`。
 
 ---
 
@@ -314,17 +324,16 @@ sqlite3 /opt/quiz-apps/kaoshibao-data/mojuan.db ".backup '/tmp/mojuan-backup-$(d
 3. **Node 22 ESM 文件后缀**：服务端测试/临时运行文件必须以 `.mjs` 或 `.js` 结尾（如 `/tmp/mojuan-api.new.mjs`），否则 Node 报 `ERR_UNKNOWN_FILE_EXTENSION`。
 4. **低内存服务器构建**：机器物理内存仅 `1.6 GiB`（配 `2 GiB` Swap），在服务器直接执行 Vite / TypeScript 构建务必带上 `NODE_OPTIONS="--max-old-space-size=1024"`（`deploy-local.sh` 已内置）。
 5. **UI 组件规范**：`src/` 内禁止出现原生 `<select>` 标签，所有下拉选择器一律使用 [AppSelect.vue](./src/components/shared/AppSelect.vue)。
-6. **PWA 缓存刷新**：修改前端静态资源结构后，应同步递增 [public/sw.js](./public/sw.js) 的 `CACHE_NAME`（当前为 `mojuan-cache-v8`），避免客户端停留在旧缓存。
+6. **PWA 缓存刷新**：修改前端静态资源结构后，应同步递增 [public/sw.js](./public/sw.js) 的 `CACHE_NAME`（当前为 `mojuan-cache-v10`），避免客户端停留在旧缓存。
 7. **Nginx 端口头保留**：保持 `/etc/nginx/conf.d/quiz-apps.conf` 第 17 行为 `proxy_set_header Host $http_host;`，切勿回退为 `$host`（否则会丢失 `:3001`，导致外部 Task 拉取 `imageUrls` 时落到 80 端口 404）。
 
 ---
 
 ## 八、当前待办与下一步建议
 
-1. **使用 Task 批量补写 720 道 408 单选题文字解析（随时可执行）**：
-   - 使用管理员账户 `lsknawm` 在「考试中心 → 外部接口 / Task 对接」生成的 `mj_` Token 拥有公共题库写入权限。
-   - 建议分两步跑通批处理：
-     - **先处理纯文本题（639 题）**：`GET /api/v1/questions/missing-analysis?hasImages=false&limit=15`
-     - **再处理含配图题（81 题）**：`GET /api/v1/questions/missing-analysis?hasImages=true&limit=10`（结合返回的 `imageUrls` 图片逐题审题并补充解析）。
-2. **定期数据库冷/热备定时任务**：建议在服务器上为 `/opt/quiz-apps/kaoshibao-data/mojuan.db` 添加每日 `cron`（使用 `sqlite3 ... ".backup ..."`，保留最近 7~14 天备份）。
-3. **可选增强项**：如后续绑定域名并接入 HTTPS（Let's Encrypt），可进一步解锁移动端完整 PWA 离线安装与更稳健的跨网络访问体验。
+1. **已完成（线上已跑通）**：
+   - 720 道 408 历年真题单选题文字解析已全部补写完毕；
+   - 每日 `03:30` WAL 安全热备 + `uploads/` 归档任务已部署（[`ops/backup-mojuan.sh`](./ops/backup-mojuan.sh) -> `/opt/quiz-apps/backups/`）。
+2. **可选演进项（按优先级）**：
+   - **P1**：考试中心支持 150 分制/按题型分值模板 & 收件箱转入后一键直接生成模拟卷开考；错题间隔重复复习计划；学习统计趋势看板；
+   - **P2**：A4 打印 / 导出 PDF 试卷；新题型 PC 全键盘快捷键；绑定域名与 HTTPS 解锁完整 PWA 离线安装。

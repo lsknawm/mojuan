@@ -8,12 +8,12 @@ import {
   loadUserProgressMap,
   loadUserSettings,
 } from '../db';
-import { writeJson } from '../httpUtils';
+import { writeJsonGzipped } from '../httpUtils';
 import type { HandlerContext } from './context';
 
 export function handleBootstrap(
   ctx: HandlerContext,
-  _req: IncomingMessage,
+  req: IncomingMessage,
   res: ServerResponse,
   ac: AuthContext,
 ): void {
@@ -79,7 +79,7 @@ export function handleBootstrap(
 
   const pendingInboxCount = countPendingInboxItems(ctx.db, ac.user.id);
 
-  writeJson(res, 200, {
+  writeJsonGzipped(req, res, 200, {
     user: ac.user,
     banks,
     questions,
