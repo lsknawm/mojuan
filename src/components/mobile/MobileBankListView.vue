@@ -1,31 +1,45 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import {
-  ArrowDown,
-  ArrowUp,
+  ArrowUpLeft,
   BarChart3,
   BookOpen,
   Brain,
-  ChevronDown,
+  CheckSquare,
   ChevronRight,
   Download,
   Edit3,
   Folder,
+  FolderInput,
   FolderKanban,
   FolderOpen,
   FolderPlus,
+  Home,
   MoreHorizontal,
   Play,
   Plus,
   Printer,
+  RotateCcw,
   Search,
   Sparkles,
   Timer,
   Trash2,
+  X,
 } from 'lucide-vue-next';
 import MobileBottomSheet from './MobileBottomSheet.vue';
+import AppSelect from '@/components/shared/AppSelect.vue';
 import BankFolderModal from '@/components/shared/BankFolderModal.vue';
+import ClearProgressModal from '@/components/shared/ClearProgressModal.vue';
+import FolderPickerModal from '@/components/shared/FolderPickerModal.vue';
 import type { BankFolder, QuestionBank } from '@/types/models';
+import {
+  type BankSortKey,
+  computeFolderAggregateStats,
+  getFolderBreadcrumb,
+  getFolderPathLabel,
+  sortBanks,
+} from '@/utils/bankDrive';
+import type { SelectOption } from '@/utils/selectOptions';
 import { useBanksStore } from '@/stores/banks';
 import { useQuestionsStore } from '@/stores/questions';
 import { useSessionStore } from '@/stores/session';
@@ -34,11 +48,12 @@ import { buildSingleBankPayload, triggerJsonDownload } from '@/utils/backup';
 import { useToast } from '@/composables/useToast';
 
 const emit = defineEmits<{
-  createBank: [];
+  createBank: [folderId?: string | null];
   editBank: [bank: QuestionBank];
   smartImport: [bankId?: string];
   openExamConfig: [bank: QuestionBank];
   openPractice: [bankId: string, mode: 'practice' | 'memorize'];
+  openUnanswered: [bankId: string];
   resumeLastSession: [];
   openManage: [bankId: string];
   openDashboard: [];
@@ -52,35 +67,68 @@ const sessionStore = useSessionStore();
 const settingsStore = useSettingsStore();
 const toast = useToast();
 
-const activeMenuBank = ref<QuestionBank | null>(null);
-const confirmDelete = ref(false);
+const currentFolderId = ref<string | null>(null);
 const scopeFilter = ref<'all' | 'public' | 'private'>('all');
 const selectedCategory = ref<string>('all');
-const selectedFolderId = ref<string>('all');
+const sortKey = ref<BankSortKey>('default');
 const bankSearch = ref<string>('');
+
+const batchMode = ref(false);
+const selectedBankIds = ref<Set<string>>(new Set());
+const selectedFolderIds = ref<Set<string>>(new Set());
+
+const activeMenuBank = ref<QuestionBank | null>(null);
+const activeMenuFolder = ref<BankFolder | null>(null);
+const confirmDelete = ref(false);
+const confirmDissolveFolder = ref(false);
 
 const folderModalOpen = ref(false);
 const editingFolder = ref<BankFolder | null>(null);
 const pendingMoveBankId = ref<string | null>(null);
-const folderManageOpen = ref(false);
+
+const pickerOpen = ref(false);
+const pickerTargets = ref<{ bankIds: string[]; folderIds: string[] }>({
+  bankIds: [],
+  folderIds: [],
+});
+const clearModalOpen = ref(false);
+const clearTargetBanks = ref<QuestionBank[]>([]);
+const clearingBusy = ref(false);
 
 const bankFolders = computed(() => settingsStore.bankFolders);
 const folderIdSet = computed(() => new Set(bankFolders.value.map((f) => f.id)));
 
 watch(bankFolders, (list) => {
-  if (
-    selectedFolderId.value !== 'all' &&
-    selectedFolderId.value !== '__root__' &&
-    !list.some((f) => f.id === selectedFolderId.value)
-  ) {
-    selectedFolderId.value = 'all';
+  const valid = new Set(list.map((f) => f.id));
+  if (currentFolderId.value && !valid.has(currentFolderId.value)) {
+    currentFolderId.value = null;
   }
+});
+
+watch(currentFolderId, () => {
+  selectedBankIds.value = new Set();
+  selectedFolderIds.value = new Set();
 });
 
 function effectiveFolderId(bankId: string): string | null {
   const fId = settingsStore.bankFolderMap[bankId];
   return fId && folderIdSet.value.has(fId) ? fId : null;
 }
+
+function effectiveParentFolderId(folder: BankFolder): string | null {
+  return folder.parentId && folder.parentId !== folder.id && folderIdSet.value.has(folder.parentId)
+    ? folder.parentId
+    : null;
+}
+
+const breadcrumb = computed(() => getFolderBreadcrumb(bankFolders.value, currentFolderId.value));
+const currentFolder = computed(() => breadcrumb.value[breadcrumb.value.length - 1] ?? null);
+const parentFolderId = computed(() =>
+  currentFolder.value ? effectiveParentFolderId(currentFolder.value) : null,
+);
+const currentFolderPathName = computed(() =>
+  currentFolderId.value ? getFolderPathLabel(bankFolders.value, currentFolderId.value) : null,
+);
 
 const scopeBanks = computed(() => {
   if (scopeFilter.value === 'public') return banksStore.publicBanks;
@@ -97,6 +145,22 @@ const categoriesWithCounts = computed(() => {
   return Array.from(counts.entries()).map(([name, count]) => ({ name, count }));
 });
 
+const sortOptions: SelectOption<BankSortKey>[] = [
+  { value: 'default', label: '默认' },
+  { value: 'name', label: '按名称' },
+  { value: 'progress_asc', label: '进度↑' },
+  { value: 'progress_desc', label: '进度↓' },
+  { value: 'total_desc', label: '题量↓' },
+  { value: 'wrong_desc', label: '错题↓' },
+];
+
+const isFlatSearchMode = computed(
+  () =>
+    scopeFilter.value !== 'all' ||
+    selectedCategory.value !== 'all' ||
+    Boolean(bankSearch.value.trim()),
+);
+
 const filteredBanks = computed(() => {
   const kw = bankSearch.value.trim().toLowerCase();
   return scopeBanks.value.filter((b) => {
@@ -111,90 +175,83 @@ const filteredBanks = computed(() => {
   });
 });
 
-const scopeFolderCountMap = computed(() => {
-  const counts = new Map<string, number>();
-  let rootCount = 0;
-  for (const b of scopeBanks.value) {
-    const fid = effectiveFolderId(b.id);
-    if (fid) counts.set(fid, (counts.get(fid) ?? 0) + 1);
-    else rootCount += 1;
-  }
-  return { counts, rootCount };
+const visibleFolders = computed(() => {
+  if (isFlatSearchMode.value) return [];
+  return bankFolders.value.filter(
+    (f) => effectiveParentFolderId(f) === currentFolderId.value,
+  );
 });
 
-interface MobileBankSection {
-  key: string;
-  folder: BankFolder | null;
-  title: string | null;
-  banks: QuestionBank[];
-}
-
-const displaySections = computed<MobileBankSection[]>(() => {
-  if (bankFolders.value.length === 0 || selectedFolderId.value !== 'all') {
-    const flatBanks =
-      selectedFolderId.value === 'all'
-        ? filteredBanks.value
-        : filteredBanks.value.filter((b) => {
-            const fid = effectiveFolderId(b.id);
-            return selectedFolderId.value === '__root__' ? fid === null : fid === selectedFolderId.value;
-          });
-    const activeFolder =
-      selectedFolderId.value !== 'all' && selectedFolderId.value !== '__root__'
-        ? bankFolders.value.find((f) => f.id === selectedFolderId.value) ?? null
-        : null;
-    return [
-      {
-        key: selectedFolderId.value === '__root__' ? '__root__' : (activeFolder?.id ?? 'flat'),
-        folder: activeFolder,
-        title: selectedFolderId.value === '__root__' ? '未归类题库' : (activeFolder?.name ?? null),
-        banks: flatBanks,
-      },
-    ];
-  }
-
-  const byFolder = new Map<string, QuestionBank[]>();
-  const rootBanks: QuestionBank[] = [];
-  for (const b of filteredBanks.value) {
-    const fid = effectiveFolderId(b.id);
-    if (fid) {
-      const arr = byFolder.get(fid) ?? [];
-      arr.push(b);
-      byFolder.set(fid, arr);
-    } else {
-      rootBanks.push(b);
-    }
-  }
-
-  const hasNarrowFilter =
-    scopeFilter.value !== 'all' || selectedCategory.value !== 'all' || Boolean(bankSearch.value.trim());
-
-  const sections: MobileBankSection[] = [];
-  for (const folder of bankFolders.value) {
-    const list = byFolder.get(folder.id) ?? [];
-    if (hasNarrowFilter && list.length === 0) continue;
-    sections.push({
-      key: folder.id,
-      folder,
-      title: folder.name,
-      banks: list,
-    });
-  }
-  if (rootBanks.length > 0 || sections.length === 0) {
-    sections.push({
-      key: '__root__',
-      folder: null,
-      title: '未归类题库',
-      banks: rootBanks,
-    });
-  }
-  return sections;
+const visibleBanks = computed(() => {
+  const raw = isFlatSearchMode.value
+    ? filteredBanks.value
+    : scopeBanks.value.filter((b) => effectiveFolderId(b.id) === currentFolderId.value);
+  return sortBanks(raw, sortKey.value, banksStore.getStats);
 });
+
+const folderStatsMap = computed(() =>
+  computeFolderAggregateStats(
+    bankFolders.value,
+    settingsStore.bankFolderMap,
+    banksStore.banks,
+    banksStore.getStats,
+  ),
+);
+
+const selectedBanksList = computed(() =>
+  banksStore.banks.filter((b) => selectedBankIds.value.has(b.id)),
+);
+
+const selectedCount = computed(
+  () => selectedBankIds.value.size + selectedFolderIds.value.size,
+);
 
 const lastSession = computed(() => {
   const id = settingsStore.settings.lastActiveSessionId;
   if (!id) return undefined;
   return sessionStore.sessions.find((s) => s.id === id);
 });
+
+function hasAnyProgress(bankId: string): boolean {
+  const st = banksStore.getStats(bankId);
+  if (st.answered > 0) return true;
+  return Boolean(sessionStore.findLatestBankSession(bankId));
+}
+
+function toggleBatchMode() {
+  batchMode.value = !batchMode.value;
+  if (!batchMode.value) {
+    selectedBankIds.value = new Set();
+    selectedFolderIds.value = new Set();
+  }
+}
+
+function toggleFolderCheck(folderId: string) {
+  const next = new Set(selectedFolderIds.value);
+  if (next.has(folderId)) next.delete(folderId);
+  else next.add(folderId);
+  selectedFolderIds.value = next;
+}
+
+function toggleBankCheck(bankId: string) {
+  const next = new Set(selectedBankIds.value);
+  if (next.has(bankId)) next.delete(bankId);
+  else next.add(bankId);
+  selectedBankIds.value = next;
+}
+
+function selectAllVisibleMobile() {
+  const nextF = new Set<string>();
+  const nextB = new Set<string>();
+  const totalVisible = visibleFolders.value.length + visibleBanks.value.length;
+  const allAlreadySelected = totalVisible > 0 && selectedCount.value === totalVisible;
+  if (!allAlreadySelected) {
+    for (const f of visibleFolders.value) nextF.add(f.id);
+    for (const b of visibleBanks.value) nextB.add(b.id);
+  }
+  selectedFolderIds.value = nextF;
+  selectedBankIds.value = nextB;
+}
 
 function openCreateFolder(moveBankId?: string) {
   editingFolder.value = null;
@@ -213,7 +270,11 @@ async function handleSaveFolder(payload: { name: string; color: string }) {
     await settingsStore.updateBankFolder(editingFolder.value.id, payload);
     toast.success(`文件夹已更新为「${payload.name}」`);
   } else {
-    const created = await settingsStore.createBankFolder(payload.name, payload.color);
+    const created = await settingsStore.createBankFolder(
+      payload.name,
+      payload.color,
+      currentFolderId.value,
+    );
     if (pendingMoveBankId.value) {
       await settingsStore.moveBankToFolder(pendingMoveBankId.value, created.id);
       toast.success(`已创建「${created.name}」并移入题库`);
@@ -225,25 +286,109 @@ async function handleSaveFolder(payload: { name: string; color: string }) {
   folderModalOpen.value = false;
 }
 
-async function handleMoveBankMobile(bankId: string, folderId: string | null) {
-  await settingsStore.moveBankToFolder(bankId, folderId);
-  const folder = folderId ? bankFolders.value.find((f) => f.id === folderId) : null;
-  activeMenuBank.value = null;
-  toast.success(folder ? `已移入「${folder.name}」` : '已移出文件夹');
-}
-
-async function moveFolderOrderMobile(idx: number, dir: -1 | 1) {
-  const target = idx + dir;
-  if (target < 0 || target >= bankFolders.value.length) return;
-  await settingsStore.reorderBankFolders(
-    bankFolders.value[idx].id,
-    bankFolders.value[target].id,
-  );
-}
-
 function openBankMenu(bank: QuestionBank) {
   confirmDelete.value = false;
   activeMenuBank.value = bank;
+}
+
+function openFolderMenu(folder: BankFolder) {
+  confirmDissolveFolder.value = false;
+  activeMenuFolder.value = folder;
+}
+
+function openBatchMoveModal() {
+  if (selectedCount.value === 0) return;
+  pickerTargets.value = {
+    bankIds: Array.from(selectedBankIds.value),
+    folderIds: Array.from(selectedFolderIds.value),
+  };
+  pickerOpen.value = true;
+}
+
+function openSingleMoveFromMenu(bankId: string) {
+  activeMenuBank.value = null;
+  pickerTargets.value = { bankIds: [bankId], folderIds: [] };
+  pickerOpen.value = true;
+}
+
+function openFolderMoveFromMenu(folderId: string) {
+  activeMenuFolder.value = null;
+  pickerTargets.value = { bankIds: [], folderIds: [folderId] };
+  pickerOpen.value = true;
+}
+
+async function handleConfirmMove(targetFolderId: string | null) {
+  const { movedBanks, movedFolders, skippedFolders } = await settingsStore.moveItemsToFolder(
+    pickerTargets.value,
+    targetFolderId,
+  );
+  pickerOpen.value = false;
+  batchMode.value = false;
+  selectedBankIds.value = new Set();
+  selectedFolderIds.value = new Set();
+  const targetName = targetFolderId
+    ? bankFolders.value.find((f) => f.id === targetFolderId)?.name ?? '文件夹'
+    : '根目录';
+  const totalMoved = movedBanks + movedFolders;
+  if (skippedFolders > 0 && totalMoved === 0) {
+    toast.warning('不能将文件夹移动到自身或其子文件夹下');
+  } else {
+    toast.success(`已移动 ${totalMoved} 项到「${targetName}」`);
+  }
+}
+
+function openClearSingleBank(bank: QuestionBank) {
+  activeMenuBank.value = null;
+  clearTargetBanks.value = [bank];
+  clearModalOpen.value = true;
+}
+
+function openClearBatchBanks() {
+  if (selectedBanksList.value.length === 0) return;
+  clearTargetBanks.value = selectedBanksList.value;
+  clearModalOpen.value = true;
+}
+
+const clearTargetStats = computed(() => {
+  let answered = 0;
+  let wrong = 0;
+  for (const b of clearTargetBanks.value) {
+    const st = banksStore.getStats(b.id);
+    answered += st.answered;
+    wrong += st.wrongInBook;
+  }
+  return { answered, wrong };
+});
+
+async function handleConfirmClearProgress(options: { clearWrongBook: boolean }) {
+  if (clearTargetBanks.value.length === 0 || clearingBusy.value) return;
+  clearingBusy.value = true;
+  try {
+    const res = await questionsStore.resetBanksProgress(
+      clearTargetBanks.value.map((b) => b.id),
+      { clearWrongBook: options.clearWrongBook },
+    );
+    clearModalOpen.value = false;
+    batchMode.value = false;
+    selectedBankIds.value = new Set();
+    selectedFolderIds.value = new Set();
+    toast.success(`已清除 ${res.bankIds.length} 个题库的做题记录`);
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '清除做题记录失败');
+  } finally {
+    clearingBusy.value = false;
+  }
+}
+
+async function handleDissolveFolderMenu(folder: BankFolder) {
+  if (!confirmDissolveFolder.value) {
+    confirmDissolveFolder.value = true;
+    return;
+  }
+  await settingsStore.deleteBankFolder(folder.id);
+  activeMenuFolder.value = null;
+  confirmDissolveFolder.value = false;
+  toast.info(`已解散文件夹「${folder.name}」`);
 }
 
 function handleExportBank(bank: QuestionBank) {
@@ -267,16 +412,16 @@ async function handleDeleteBank(bank: QuestionBank) {
 </script>
 
 <template>
-  <div class="mx-auto w-full max-w-4xl space-y-4 px-4 py-4 md:px-6 md:py-5" data-testid="mobile-bank-list-view">
+  <div class="mx-auto w-full max-w-4xl space-y-3.5 px-4 py-4 md:px-6 md:py-5" data-testid="mobile-bank-list-view">
     <!-- Top Quick Actions -->
-    <div class="flex items-center justify-between gap-2">
+    <div class="flex flex-wrap items-center justify-between gap-2">
       <div>
         <h1 class="text-lg font-semibold" style="color: var(--text-primary)">题库中心</h1>
         <p class="tabular-nums text-[11px]" style="color: var(--text-muted)">
           公共 {{ banksStore.publicBanks.length }} · 个人 {{ banksStore.privateBanks.length }} · {{ questionsStore.questions.length }} 题
         </p>
       </div>
-      <div class="flex items-center gap-1.5">
+      <div class="flex flex-wrap items-center gap-1.5">
         <button
           type="button"
           data-testid="btn-open-study-dashboard"
@@ -293,6 +438,7 @@ async function handleDeleteBank(bank: QuestionBank) {
         </button>
         <button
           type="button"
+          data-testid="btn-create-folder"
           class="inline-flex h-9 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium"
           style="
             background-color: var(--bg-surface);
@@ -323,7 +469,7 @@ async function handleDeleteBank(bank: QuestionBank) {
           data-testid="btn-create-bank"
           class="inline-flex h-9 items-center gap-1 rounded-lg px-3 text-xs font-medium text-white"
           style="background-color: var(--accent)"
-          @click="emit('createBank')"
+          @click="emit('createBank', currentFolderId)"
         >
           <Plus class="h-4 w-4" />
           <span>新建</span>
@@ -386,63 +532,81 @@ async function handleDeleteBank(bank: QuestionBank) {
       </button>
     </div>
 
-    <!-- Folder Pills -->
-    <div v-if="bankFolders.length > 0" class="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-      <button
-        type="button"
-        class="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium"
-        :style="{
-          backgroundColor: selectedFolderId === 'all' ? 'var(--accent-soft)' : 'var(--bg-surface)',
-          borderColor: selectedFolderId === 'all' ? 'var(--accent-border)' : 'var(--border-subtle)',
-          color: selectedFolderId === 'all' ? 'var(--accent)' : 'var(--text-secondary)',
-        }"
-        @click="selectedFolderId = 'all'"
+    <!-- AList Breadcrumb & Toolbar -->
+    <div v-if="banksStore.banks.length > 0 || bankFolders.length > 0" class="space-y-2.5">
+      <div
+        class="surface-card flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+        data-testid="mobile-drive-breadcrumb"
       >
-        <FolderOpen class="h-3.5 w-3.5" />
-        <span>全部分组</span>
-      </button>
-      <button
-        v-for="folder in bankFolders"
-        :key="folder.id"
-        type="button"
-        class="tabular-nums inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium"
-        :style="{
-          backgroundColor: selectedFolderId === folder.id ? 'var(--accent-soft)' : 'var(--bg-surface)',
-          borderColor: selectedFolderId === folder.id ? 'var(--accent-border)' : 'var(--border-subtle)',
-          color: selectedFolderId === folder.id ? 'var(--accent)' : 'var(--text-primary)',
-        }"
-        @click="selectedFolderId = selectedFolderId === folder.id ? 'all' : folder.id"
-      >
-        <span
-          class="h-2 w-2 rounded-full"
-          :style="{ backgroundColor: folder.color || '#2563EB' }"
-        />
-        <span>{{ folder.name }} ({{ scopeFolderCountMap.counts.get(folder.id) ?? 0 }})</span>
-      </button>
-      <button
-        type="button"
-        class="tabular-nums h-8 shrink-0 rounded-lg border px-2.5 text-xs font-medium"
-        :style="{
-          backgroundColor: selectedFolderId === '__root__' ? 'var(--accent-soft)' : 'var(--bg-surface)',
-          borderColor: selectedFolderId === '__root__' ? 'var(--accent-border)' : 'var(--border-subtle)',
-          color: selectedFolderId === '__root__' ? 'var(--accent)' : 'var(--text-muted)',
-        }"
-        @click="selectedFolderId = selectedFolderId === '__root__' ? 'all' : '__root__'"
-      >
-        未归类 ({{ scopeFolderCountMap.rootCount }})
-      </button>
-      <button
-        type="button"
-        class="h-8 shrink-0 rounded-lg border px-2.5 text-[11px]"
-        style="border-color: var(--border-subtle); color: var(--text-muted)"
-        @click="folderManageOpen = true"
-      >
-        管理
-      </button>
-    </div>
+        <div class="flex flex-wrap items-center gap-1 overflow-x-auto text-xs">
+          <button
+            type="button"
+            class="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 font-medium"
+            :style="{
+              backgroundColor: !currentFolderId ? 'var(--accent-soft)' : 'transparent',
+              color: !currentFolderId ? 'var(--accent)' : 'var(--text-primary)',
+            }"
+            @click="currentFolderId = null"
+          >
+            <Home class="h-3.5 w-3.5" />
+            <span>全部</span>
+          </button>
+          <template v-for="(crumb, idx) in breadcrumb" :key="crumb.id">
+            <ChevronRight class="h-3.5 w-3.5 shrink-0" style="color: var(--text-faint)" />
+            <button
+              type="button"
+              class="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 font-medium"
+              :style="{
+                backgroundColor: idx === breadcrumb.length - 1 ? 'var(--accent-soft)' : 'transparent',
+                color: idx === breadcrumb.length - 1 ? 'var(--accent)' : 'var(--text-primary)',
+              }"
+              @click="currentFolderId = crumb.id"
+            >
+              {{ crumb.name }}
+            </button>
+          </template>
+        </div>
 
-    <!-- Scope + Category Pills & Search -->
-    <div v-if="banksStore.banks.length > 0" class="space-y-2">
+        <div class="flex shrink-0 items-center gap-1.5">
+          <button
+            v-if="!isFlatSearchMode && currentFolderId !== null"
+            type="button"
+            class="inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium"
+            style="border-color: var(--border-subtle); color: var(--text-secondary)"
+            @click="currentFolderId = parentFolderId"
+          >
+            <ArrowUpLeft class="h-3 w-3" />
+            <span>上级</span>
+          </button>
+
+          <AppSelect
+            v-model="sortKey"
+            :options="sortOptions"
+            size="xs"
+            surface="canvas"
+            min-width="82px"
+            :searchable="false"
+            title="排序"
+          />
+
+          <button
+            type="button"
+            data-testid="mobile-btn-batch-mode"
+            class="inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium"
+            :style="{
+              backgroundColor: batchMode ? 'var(--accent-soft)' : 'var(--bg-canvas)',
+              borderColor: batchMode ? 'var(--accent)' : 'var(--border-subtle)',
+              color: batchMode ? 'var(--accent)' : 'var(--text-secondary)',
+            }"
+            @click="toggleBatchMode"
+          >
+            <CheckSquare class="h-3.5 w-3.5" />
+            <span>{{ batchMode ? '完成' : '多选' }}</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Scope + Category Pills & Search -->
       <div class="grid grid-cols-3 gap-1.5 rounded-lg p-1 text-xs font-medium" style="background-color: var(--bg-subtle)">
         <button
           v-for="sp in [
@@ -505,186 +669,287 @@ async function handleDeleteBank(bank: QuestionBank) {
           v-model="bankSearch"
           type="text"
           placeholder="搜索题库名称或年份..."
-          class="h-8 w-full rounded-lg border pr-3 pl-8 text-xs outline-none"
+          class="h-8 w-full rounded-lg border pr-8 pl-8 text-xs outline-none"
           style="background-color: var(--bg-surface); border-color: var(--border-subtle)"
         />
+        <button
+          v-if="bankSearch"
+          type="button"
+          class="absolute top-2 right-2.5 opacity-60"
+          @click="bankSearch = ''"
+        >
+          <X class="h-3.5 w-3.5" />
+        </button>
       </div>
     </div>
 
-    <!-- Folder Sections + Card Stream -->
-    <div v-if="banksStore.banks.length > 0" class="space-y-4">
+    <!-- Directory Content: Subfolders + Bank Card Grid -->
+    <div v-if="banksStore.banks.length > 0 || bankFolders.length > 0" class="space-y-3">
+      <!-- Subfolder Grid (2 columns on tablet portrait, 1 on phone) -->
       <div
-        v-for="section in displaySections"
-        :key="section.key"
-        class="space-y-2.5"
+        v-if="visibleFolders.length > 0"
+        class="grid grid-cols-1 gap-2.5 md:grid-cols-2"
+        data-testid="mobile-folder-grid"
       >
         <div
-          v-if="section.title"
-          class="flex items-center justify-between gap-2 px-0.5"
+          v-for="folder in visibleFolders"
+          :key="folder.id"
+          data-testid="drive-folder-row"
+          :data-folder-id="folder.id"
+          class="surface-card flex cursor-pointer items-center justify-between gap-2.5 p-3 transition-colors"
+          :style="
+            selectedFolderIds.has(folder.id)
+              ? { borderColor: 'var(--accent)', backgroundColor: 'var(--accent-soft)' }
+              : undefined
+          "
+          @click="batchMode ? toggleFolderCheck(folder.id) : (currentFolderId = folder.id)"
         >
+          <div class="flex min-w-0 items-center gap-2.5">
+            <input
+              v-if="batchMode"
+              type="checkbox"
+              data-testid="folder-checkbox"
+              :checked="selectedFolderIds.has(folder.id)"
+              class="h-4 w-4 shrink-0 accent-[var(--accent)]"
+              @click.stop="toggleFolderCheck(folder.id)"
+            />
+            <FolderOpen
+              class="h-5 w-5 shrink-0"
+              :style="{ color: folder.color || '#2563EB' }"
+              :fill="folder.color || '#2563EB'"
+              fill-opacity="0.22"
+            />
+            <div class="min-w-0">
+              <div class="truncate text-sm font-semibold" style="color: var(--text-primary)">
+                {{ folder.name }}
+              </div>
+              <div class="tabular-nums text-[11px]" style="color: var(--text-muted)">
+                {{ folderStatsMap.get(folder.id)?.totalBankCount ?? 0 }} 题库 ·
+                {{ folderStatsMap.get(folder.id)?.totalQuestions ?? 0 }} 题 ·
+                {{ folderStatsMap.get(folder.id)?.progressPercent ?? 0 }}%
+              </div>
+            </div>
+          </div>
+
           <button
-            v-if="section.folder"
+            v-if="!batchMode"
             type="button"
-            class="flex items-center gap-1.5 text-left"
-            @click="settingsStore.toggleBankFolderCollapsed(section.folder.id)"
+            class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
+            style="color: var(--text-muted)"
+            aria-label="文件夹操作"
+            @click.stop="openFolderMenu(folder)"
           >
-            <ChevronRight
-              v-if="section.folder.collapsed"
-              class="h-4 w-4 shrink-0"
-              style="color: var(--text-muted)"
-            />
-            <ChevronDown
-              v-else
-              class="h-4 w-4 shrink-0"
-              style="color: var(--text-muted)"
-            />
-            <Folder
-              class="h-4 w-4 shrink-0"
-              :style="{ color: section.folder.color || 'var(--accent)' }"
-            />
-            <span class="text-xs font-semibold" style="color: var(--text-primary)">
-              {{ section.title }}
-            </span>
-            <span class="tabular-nums text-[11px]" style="color: var(--text-muted)">
-              ({{ section.banks.length }})
-            </span>
+            <MoreHorizontal class="h-4 w-4" />
           </button>
-          <div v-else class="flex items-center gap-1.5">
-            <span class="text-xs font-semibold" style="color: var(--text-muted)">
-              {{ section.title }}
-            </span>
-            <span class="tabular-nums text-[11px]" style="color: var(--text-faint)">
-              ({{ section.banks.length }})
-            </span>
-          </div>
         </div>
+      </div>
 
+      <!-- Bank Card Grid (Keep mobile-bank-card-grid for Tablet Portrait 2-col & Mobile 1-col) -->
+      <div
+        class="grid grid-cols-1 gap-3 md:grid-cols-2"
+        data-testid="mobile-bank-card-grid"
+      >
         <div
-          v-if="section.folder && !section.folder.collapsed && section.banks.length === 0"
-          class="rounded-xl border border-dashed py-4 text-center text-[11px]"
-          style="border-color: var(--border-subtle); color: var(--text-faint)"
+          v-for="bank in visibleBanks"
+          :key="bank.id"
+          data-testid="bank-card"
+          :data-bank-id="bank.id"
+          class="surface-card flex flex-col justify-between p-4 transition-colors"
+          :style="
+            selectedBankIds.has(bank.id)
+              ? { borderColor: 'var(--accent)', backgroundColor: 'var(--accent-soft)' }
+              : undefined
+          "
+          @click="batchMode ? toggleBankCheck(bank.id) : undefined"
         >
-          空文件夹：点任意题库卡片右上角「⋯」即可一键移入
-        </div>
-
-        <div
-          v-else-if="!section.folder?.collapsed"
-          class="grid grid-cols-1 gap-3 md:grid-cols-2"
-          data-testid="mobile-bank-card-grid"
-        >
-          <div
-            v-for="bank in section.banks"
-            :key="bank.id"
-            data-testid="bank-card"
-            :data-bank-id="bank.id"
-            class="surface-card flex flex-col justify-between p-4"
-          >
-            <div class="flex items-start justify-between gap-2">
-              <div class="min-w-0 flex-1">
-                <div class="flex flex-wrap items-center gap-1.5">
-                  <span
-                    class="h-2 w-2 shrink-0 rounded-full"
-                    :style="{ backgroundColor: bank.color || '#2563EB' }"
-                  />
-                  <span
-                    class="rounded px-1.5 py-0.5 text-[10px] font-medium"
-                    :style="
-                      bank.visibility === 'public'
-                        ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
-                        : { backgroundColor: 'var(--correct-soft)', color: 'var(--correct-text)' }
-                    "
-                  >
-                    {{ bank.visibility === 'public' ? '公共' : '个人' }}
-                  </span>
-                  <span class="text-[11px]" style="color: var(--text-muted)">
-                    {{ bank.category }}
-                  </span>
-                </div>
-                <h2 class="mt-1 text-base font-semibold" style="color: var(--text-primary)">
-                  {{ bank.name }}
-                </h2>
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0 flex-1">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <input
+                  v-if="batchMode"
+                  type="checkbox"
+                  data-testid="bank-checkbox"
+                  :checked="selectedBankIds.has(bank.id)"
+                  class="h-4 w-4 shrink-0 accent-[var(--accent)]"
+                  @click.stop="toggleBankCheck(bank.id)"
+                />
+                <span
+                  class="h-2 w-2 shrink-0 rounded-full"
+                  :style="{ backgroundColor: bank.color || '#2563EB' }"
+                />
+                <span
+                  class="rounded px-1.5 py-0.5 text-[10px] font-medium"
+                  :style="
+                    bank.visibility === 'public'
+                      ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
+                      : { backgroundColor: 'var(--correct-soft)', color: 'var(--correct-text)' }
+                  "
+                >
+                  {{ bank.visibility === 'public' ? '公共' : '个人' }}
+                </span>
+                <span class="text-[11px]" style="color: var(--text-muted)">
+                  {{ bank.category }}
+                </span>
+                <span
+                  v-if="isFlatSearchMode && effectiveFolderId(bank.id)"
+                  class="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px]"
+                  style="background-color: var(--bg-subtle); color: var(--text-muted)"
+                >
+                  <Folder class="h-2.5 w-2.5" />
+                  {{ getFolderPathLabel(bankFolders, effectiveFolderId(bank.id)) }}
+                </span>
               </div>
-
-              <button
-                type="button"
-                class="flex h-8 w-8 items-center justify-center rounded-lg"
-                style="color: var(--text-muted)"
-                aria-label="更多操作"
-                @click="openBankMenu(bank)"
-              >
-                <MoreHorizontal class="h-4 w-4" />
-              </button>
+              <h2 class="mt-1 text-base font-semibold" style="color: var(--text-primary)">
+                {{ bank.name }}
+              </h2>
             </div>
 
-            <p v-if="bank.description" class="mt-1 line-clamp-2 text-xs" style="color: var(--text-muted)">
-              {{ bank.description }}
-            </p>
-
-            <!-- Stats Strip -->
-            <div
-              class="mt-3 grid grid-cols-4 gap-1 rounded-lg border py-2 text-center"
-              style="background-color: var(--bg-canvas); border-color: var(--border-subtle)"
+            <button
+              v-if="!batchMode"
+              type="button"
+              class="flex h-8 w-8 items-center justify-center rounded-lg"
+              style="color: var(--text-muted)"
+              aria-label="更多操作"
+              @click.stop="openBankMenu(bank)"
             >
-              <div>
-                <div class="tabular-nums text-xs font-semibold">{{ banksStore.getStats(bank.id).total }}</div>
-                <div class="text-[10px]" style="color: var(--text-muted)">总题</div>
-              </div>
-              <div>
-                <div class="tabular-nums text-xs font-semibold" style="color: var(--accent)">
-                  {{ banksStore.getStats(bank.id).progressPercent }}%
-                </div>
-                <div class="text-[10px]" style="color: var(--text-muted)">进度</div>
-              </div>
-              <div>
-                <div class="tabular-nums text-xs font-semibold" style="color: var(--correct)">
-                  {{ banksStore.getStats(bank.id).accuracy }}%
-                </div>
-                <div class="text-[10px]" style="color: var(--text-muted)">正确率</div>
-              </div>
-              <div>
-                <div class="tabular-nums text-xs font-semibold" style="color: var(--wrong)">
-                  {{ banksStore.getStats(bank.id).wrongInBook }}
-                </div>
-                <div class="text-[10px]" style="color: var(--text-muted)">错题</div>
-              </div>
-            </div>
+              <MoreHorizontal class="h-4 w-4" />
+            </button>
+          </div>
 
-            <!-- Touch Action Row -->
-            <div class="mt-3 grid grid-cols-3 gap-2">
-              <button
-                type="button"
-                data-testid="btn-bank-practice"
-                :disabled="banksStore.getStats(bank.id).total === 0"
-                class="inline-flex h-10 items-center justify-center gap-1 rounded-lg text-xs font-medium text-white disabled:opacity-40"
-                style="background-color: var(--accent)"
-                @click="emit('openPractice', bank.id, 'practice')"
-              >
-                <Play class="h-3.5 w-3.5" />
-                <span>刷题</span>
-              </button>
-              <button
-                type="button"
-                :disabled="banksStore.getStats(bank.id).total === 0"
-                class="inline-flex h-10 items-center justify-center gap-1 rounded-lg border text-xs font-medium disabled:opacity-40"
-                style="border-color: var(--border-strong); color: var(--text-primary)"
-                @click="emit('openPractice', bank.id, 'memorize')"
-              >
-                <BookOpen class="h-3.5 w-3.5" />
-                <span>背题</span>
-              </button>
-              <button
-                type="button"
-                :disabled="banksStore.getStats(bank.id).total === 0"
-                class="inline-flex h-10 items-center justify-center gap-1 rounded-lg border text-xs font-medium disabled:opacity-40"
-                style="border-color: var(--border-strong); color: var(--text-primary)"
-                @click="emit('openExamConfig', bank)"
-              >
-                <Timer class="h-3.5 w-3.5" />
-                <span>模考</span>
-              </button>
+          <p v-if="bank.description" class="mt-1 line-clamp-2 text-xs" style="color: var(--text-muted)">
+            {{ bank.description }}
+          </p>
+
+          <!-- Stats Strip -->
+          <div
+            class="mt-3 grid grid-cols-4 gap-1 rounded-lg border py-2 text-center"
+            style="background-color: var(--bg-canvas); border-color: var(--border-subtle)"
+          >
+            <div>
+              <div class="tabular-nums text-xs font-semibold">{{ banksStore.getStats(bank.id).total }}</div>
+              <div class="text-[10px]" style="color: var(--text-muted)">总题</div>
+            </div>
+            <div>
+              <div class="tabular-nums text-xs font-semibold" style="color: var(--accent)">
+                {{ banksStore.getStats(bank.id).progressPercent }}%
+              </div>
+              <div class="text-[10px]" style="color: var(--text-muted)">进度</div>
+            </div>
+            <div>
+              <div class="tabular-nums text-xs font-semibold" style="color: var(--correct)">
+                {{ banksStore.getStats(bank.id).accuracy }}%
+              </div>
+              <div class="text-[10px]" style="color: var(--text-muted)">正确率</div>
+            </div>
+            <div>
+              <div class="tabular-nums text-xs font-semibold" style="color: var(--wrong)">
+                {{ banksStore.getStats(bank.id).wrongInBook }}
+              </div>
+              <div class="text-[10px]" style="color: var(--text-muted)">错题</div>
             </div>
           </div>
+
+          <!-- Touch Action Row -->
+          <div v-if="!batchMode" class="mt-3 grid grid-cols-3 gap-2">
+            <button
+              type="button"
+              data-testid="btn-bank-practice"
+              :disabled="banksStore.getStats(bank.id).total === 0"
+              class="inline-flex h-10 items-center justify-center gap-1 rounded-lg text-xs font-medium text-white disabled:opacity-40"
+              style="background-color: var(--accent)"
+              @click="emit('openPractice', bank.id, 'practice')"
+            >
+              <Play class="h-3.5 w-3.5" />
+              <span>刷题</span>
+            </button>
+            <button
+              type="button"
+              :disabled="banksStore.getStats(bank.id).total === 0"
+              class="inline-flex h-10 items-center justify-center gap-1 rounded-lg border text-xs font-medium disabled:opacity-40"
+              style="border-color: var(--border-strong); color: var(--text-primary)"
+              @click="emit('openPractice', bank.id, 'memorize')"
+            >
+              <BookOpen class="h-3.5 w-3.5" />
+              <span>背题</span>
+            </button>
+            <button
+              type="button"
+              :disabled="banksStore.getStats(bank.id).total === 0"
+              class="inline-flex h-10 items-center justify-center gap-1 rounded-lg border text-xs font-medium disabled:opacity-40"
+              style="border-color: var(--border-strong); color: var(--text-primary)"
+              @click="emit('openExamConfig', bank)"
+            >
+              <Timer class="h-3.5 w-3.5" />
+              <span>模考</span>
+            </button>
+          </div>
         </div>
+      </div>
+
+      <div
+        v-if="visibleFolders.length === 0 && visibleBanks.length === 0"
+        class="surface-card p-8 text-center text-xs"
+        style="color: var(--text-muted)"
+      >
+        {{ isFlatSearchMode ? '没有匹配筛选条件的题库' : '当前文件夹暂无内容' }}
+      </div>
+    </div>
+
+    <div v-else class="surface-card p-10 text-center text-xs" style="color: var(--text-muted)">
+      还没有任何题库，请点击右上角「新建」或「导题」添加。
+    </div>
+
+    <!-- Sticky Batch Action Bar when in Multi-Select Mode -->
+    <div
+      v-if="batchMode"
+      data-testid="mobile-drive-batch-bar"
+      class="surface-card sticky bottom-2 z-20 flex flex-wrap items-center justify-between gap-2 border p-3 shadow-lg"
+      style="background-color: var(--bg-surface); border-color: var(--accent-border)"
+    >
+      <div class="flex items-center gap-2 text-xs">
+        <span class="tabular-nums font-semibold" style="color: var(--accent)">
+          已选 {{ selectedCount }} 项
+        </span>
+        <button
+          type="button"
+          class="rounded border px-2 py-1 text-[11px]"
+          style="border-color: var(--border-subtle); color: var(--text-secondary)"
+          @click="selectAllVisibleMobile"
+        >
+          全选当前页
+        </button>
+      </div>
+      <div class="flex items-center gap-1.5">
+        <button
+          type="button"
+          data-testid="btn-batch-move"
+          :disabled="selectedCount === 0"
+          class="inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-white disabled:opacity-40"
+          style="background-color: var(--accent)"
+          @click="openBatchMoveModal"
+        >
+          <FolderInput class="h-3.5 w-3.5" />
+          <span>移动</span>
+        </button>
+        <button
+          v-if="selectedBanksList.length > 0"
+          type="button"
+          data-testid="btn-batch-clear-progress"
+          class="inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium"
+          style="border-color: var(--wrong-border); color: var(--wrong-text)"
+          @click="openClearBatchBanks"
+        >
+          <RotateCcw class="h-3.5 w-3.5" />
+          <span>清记录</span>
+        </button>
+        <button
+          type="button"
+          class="h-8 rounded-lg border px-2.5 text-xs"
+          style="border-color: var(--border-subtle); color: var(--text-muted)"
+          @click="toggleBatchMode"
+        >
+          取消
+        </button>
       </div>
     </div>
 
@@ -694,59 +959,54 @@ async function handleDeleteBank(bank: QuestionBank) {
       :title="activeMenuBank?.name || '题库操作'"
       @close="activeMenuBank = null"
     >
-      <div v-if="activeMenuBank" class="space-y-3">
-        <!-- Quick Folder Move -->
-        <div
-          class="space-y-2 rounded-xl border p-3"
-          style="background-color: var(--bg-canvas); border-color: var(--border-subtle)"
+      <div v-if="activeMenuBank" class="space-y-2.5">
+        <button
+          v-if="
+            banksStore.getStats(activeMenuBank.id).answered > 0 &&
+            banksStore.getStats(activeMenuBank.id).answered < banksStore.getStats(activeMenuBank.id).total
+          "
+          type="button"
+          class="flex h-11 w-full items-center gap-2.5 rounded-xl border px-3.5 text-sm font-medium"
+          style="
+            background-color: var(--accent-soft);
+            border-color: var(--accent-border);
+            color: var(--accent);
+          "
+          @click="
+            emit('openUnanswered', activeMenuBank.id);
+            activeMenuBank = null;
+          "
         >
-          <div class="flex items-center justify-between text-xs font-medium" style="color: var(--text-secondary)">
-            <span>归类到文件夹</span>
-            <button
-              type="button"
-              class="text-[11px] font-medium"
-              style="color: var(--accent)"
-              @click="
-                openCreateFolder(activeMenuBank.id);
-                activeMenuBank = null;
-              "
-            >
-              + 新建并移入
-            </button>
-          </div>
-          <div class="flex flex-wrap gap-1.5">
-            <button
-              type="button"
-              class="rounded-lg border px-2.5 py-1.5 text-xs"
-              :style="{
-                backgroundColor: effectiveFolderId(activeMenuBank.id) === null ? 'var(--accent-soft)' : 'var(--bg-surface)',
-                borderColor: effectiveFolderId(activeMenuBank.id) === null ? 'var(--accent)' : 'var(--border-subtle)',
-                color: effectiveFolderId(activeMenuBank.id) === null ? 'var(--accent)' : 'var(--text-muted)',
-              }"
-              @click="handleMoveBankMobile(activeMenuBank.id, null)"
-            >
-              未归类
-            </button>
-            <button
-              v-for="folder in bankFolders"
-              :key="folder.id"
-              type="button"
-              class="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs"
-              :style="{
-                backgroundColor: effectiveFolderId(activeMenuBank.id) === folder.id ? 'var(--accent-soft)' : 'var(--bg-surface)',
-                borderColor: effectiveFolderId(activeMenuBank.id) === folder.id ? 'var(--accent)' : 'var(--border-subtle)',
-                color: effectiveFolderId(activeMenuBank.id) === folder.id ? 'var(--accent)' : 'var(--text-primary)',
-              }"
-              @click="handleMoveBankMobile(activeMenuBank.id, folder.id)"
-            >
-              <span
-                class="h-2 w-2 rounded-full"
-                :style="{ backgroundColor: folder.color || '#2563EB' }"
-              />
-              <span>{{ folder.name }}</span>
-            </button>
-          </div>
-        </div>
+          <Play class="h-4 w-4" />
+          <span>
+            只刷未做 ({{
+              banksStore.getStats(activeMenuBank.id).total -
+              banksStore.getStats(activeMenuBank.id).answered
+            }} 题)
+          </span>
+        </button>
+
+        <button
+          type="button"
+          data-testid="btn-clear-bank-progress"
+          :disabled="!hasAnyProgress(activeMenuBank.id)"
+          class="flex h-11 w-full items-center gap-2.5 rounded-xl border px-3.5 text-sm font-medium disabled:opacity-40"
+          style="border-color: var(--wrong-border); color: var(--wrong-text)"
+          @click="openClearSingleBank(activeMenuBank)"
+        >
+          <RotateCcw class="h-4 w-4" />
+          <span>清除做题记录</span>
+        </button>
+
+        <button
+          type="button"
+          class="flex h-11 w-full items-center gap-2.5 rounded-xl border px-3.5 text-sm font-medium"
+          style="border-color: var(--border-subtle)"
+          @click="openSingleMoveFromMenu(activeMenuBank.id)"
+        >
+          <FolderInput class="h-4 w-4" style="color: var(--accent)" />
+          <span>移动到文件夹...</span>
+        </button>
 
         <button
           type="button"
@@ -825,75 +1085,58 @@ async function handleDeleteBank(bank: QuestionBank) {
       </div>
     </MobileBottomSheet>
 
-    <!-- Folder Manager Bottom Sheet -->
+    <!-- Folder Actions Bottom Sheet -->
     <MobileBottomSheet
-      :open="folderManageOpen"
-      title="管理题库文件夹"
-      @close="folderManageOpen = false"
+      :open="Boolean(activeMenuFolder)"
+      :title="activeMenuFolder?.name || '文件夹操作'"
+      @close="activeMenuFolder = null"
     >
-      <div class="space-y-2.5">
-        <div
-          v-for="(folder, fIdx) in bankFolders"
-          :key="folder.id"
-          class="flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5"
-          style="background-color: var(--bg-canvas); border-color: var(--border-subtle)"
-        >
-          <div class="flex min-w-0 items-center gap-2">
-            <span
-              class="h-2.5 w-2.5 shrink-0 rounded-full"
-              :style="{ backgroundColor: folder.color || '#2563EB' }"
-            />
-            <span class="truncate text-sm font-medium" style="color: var(--text-primary)">
-              {{ folder.name }}
-            </span>
-          </div>
-          <div class="flex shrink-0 items-center gap-1">
-            <button
-              type="button"
-              :disabled="fIdx === 0"
-              class="rounded p-1.5 disabled:opacity-30"
-              @click="moveFolderOrderMobile(fIdx, -1)"
-            >
-              <ArrowUp class="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              :disabled="fIdx === bankFolders.length - 1"
-              class="rounded p-1.5 disabled:opacity-30"
-              @click="moveFolderOrderMobile(fIdx, 1)"
-            >
-              <ArrowDown class="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              class="rounded p-1.5"
-              @click="
-                folderManageOpen = false;
-                openRenameFolder(folder);
-              "
-            >
-              <Edit3 class="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              class="rounded p-1.5"
-              style="color: var(--wrong)"
-              @click="settingsStore.deleteBankFolder(folder.id)"
-            >
-              <Trash2 class="h-4 w-4" />
-            </button>
-          </div>
-        </div>
+      <div v-if="activeMenuFolder" class="space-y-2.5">
         <button
           type="button"
-          class="h-10 w-full rounded-xl text-xs font-medium text-white"
-          style="background-color: var(--accent)"
+          class="flex h-11 w-full items-center gap-2.5 rounded-xl border px-3.5 text-sm font-medium"
+          style="border-color: var(--border-subtle)"
           @click="
-            folderManageOpen = false;
-            openCreateFolder();
+            currentFolderId = activeMenuFolder.id;
+            activeMenuFolder = null;
           "
         >
-          + 新建文件夹
+          <FolderOpen class="h-4 w-4" style="color: var(--accent)" />
+          <span>打开此文件夹</span>
+        </button>
+        <button
+          type="button"
+          class="flex h-11 w-full items-center gap-2.5 rounded-xl border px-3.5 text-sm font-medium"
+          style="border-color: var(--border-subtle)"
+          @click="openFolderMoveFromMenu(activeMenuFolder.id)"
+        >
+          <FolderInput class="h-4 w-4" style="color: var(--accent)" />
+          <span>移动到其他目录...</span>
+        </button>
+        <button
+          type="button"
+          class="flex h-11 w-full items-center gap-2.5 rounded-xl border px-3.5 text-sm font-medium"
+          style="border-color: var(--border-subtle)"
+          @click="
+            openRenameFolder(activeMenuFolder);
+            activeMenuFolder = null;
+          "
+        >
+          <Edit3 class="h-4 w-4" />
+          <span>重命名文件夹</span>
+        </button>
+        <button
+          type="button"
+          class="flex h-11 w-full items-center gap-2.5 rounded-xl border px-3.5 text-sm font-medium"
+          :style="{
+            borderColor: confirmDissolveFolder ? 'var(--wrong)' : 'var(--wrong-border)',
+            backgroundColor: confirmDissolveFolder ? 'var(--wrong)' : 'var(--wrong-soft)',
+            color: confirmDissolveFolder ? '#fff' : 'var(--wrong-text)',
+          }"
+          @click="handleDissolveFolderMenu(activeMenuFolder)"
+        >
+          <Trash2 class="h-4 w-4" />
+          <span>{{ confirmDissolveFolder ? '再次点击确认解散文件夹' : '解散文件夹（保留其中题库）' }}</span>
         </button>
       </div>
     </MobileBottomSheet>
@@ -901,9 +1144,28 @@ async function handleDeleteBank(bank: QuestionBank) {
     <BankFolderModal
       :open="folderModalOpen"
       :editing-folder="editingFolder"
+      :parent-folder-name="currentFolderPathName"
       @close="folderModalOpen = false"
       @save="handleSaveFolder"
     />
+
+    <FolderPickerModal
+      :open="pickerOpen"
+      :selected-bank-count="pickerTargets.bankIds.length"
+      :selected-folder-ids="pickerTargets.folderIds"
+      :current-folder-id="currentFolderId"
+      @close="pickerOpen = false"
+      @confirm="handleConfirmMove"
+    />
+
+    <ClearProgressModal
+      :open="clearModalOpen"
+      :bank-names="clearTargetBanks.map((b) => b.name)"
+      :answered-count="clearTargetStats.answered"
+      :wrong-book-count="clearTargetStats.wrong"
+      :busy="clearingBusy"
+      @close="clearModalOpen = false"
+      @confirm="handleConfirmClearProgress"
+    />
   </div>
 </template>
-

@@ -138,13 +138,20 @@
   - 支持题库、错题本、考试中心与成绩复盘页一键导出 A4 排版纯题目卷（简答题自动留空行）或含解析卷（卷尾附录/紧跟题后），未交卷试卷强制隐藏答案防止泄题；
   - PC 快捷键扩展 `1~9`（`A~I`）与 `A~G`、复合题 `[` / `]` 切换激活小题、及 `Enter` 提交匹配/排序/复合题。
 
-### 里程碑 13（最新上线）：平板竖屏与横屏深度适配（iPad / 折叠屏）
+### 里程碑 13：平板竖屏与横屏深度适配（iPad / 折叠屏）
 - **四段自适应布局与显式平板模式**（[useDeviceLayout.ts](./src/composables/useDeviceLayout.ts)、[SettingsView.vue](./src/views/SettingsView.vue)）：
   - 完整划分 **`<768px` 手机单列 · `768~1023px` 平板竖屏双列触控 · `1024~1279px` 平板横屏紧凑桌面 · `≥1280px` 桌面完整三栏**，`LayoutPreference` 扩展 `'tablet'` 选项。
 - **平板竖屏（`768~1023px`）专项优化**（[MobileShell.vue](./src/components/mobile/MobileShell.vue)、[MobileBankListView.vue](./src/components/mobile/MobileBankListView.vue)、[MobileManageCardsView.vue](./src/components/mobile/MobileManageCardsView.vue)、[MobilePracticeView.vue](./src/components/mobile/MobilePracticeView.vue)、[MobileBottomSheet.vue](./src/components/mobile/MobileBottomSheet.vue)、[AppSelect.vue](./src/components/shared/AppSelect.vue)）：
   - 题库首页与整理列表自动切换为 `md:grid-cols-2` 双列卡片流，主舞台放宽至 `max-w-3xl`/`max-w-4xl`（复合阅读放宽至 `max-w-5xl`），底栏导航居中收缩为 `max-w-xl`，弹出抽屉居中浮窗化（`md:max-w-2xl`），并支持外接蓝牙键盘快捷键。
 - **平板横屏（`1024~1279px`）专项优化与触控滑动修复**（[PcShell.vue](./src/components/pc/PcShell.vue)、[PcPracticeView.vue](./src/components/pc/PcPracticeView.vue)、[ExamTakeView.vue](./src/views/ExamTakeView.vue)、[useSwipeNavigation.ts](./src/composables/useSwipeNavigation.ts)）：
-  - 左侧栏默认收起为 64px 窄轨、右侧答题卡默认收起并以滑出式遮罩抽屉展开（含头部切换开关），释放完整作答阅读宽度；修复 `useSwipeNavigation` 对 `v-if` 动态挂载舞台容器的响应监听问题，使横屏触控与练习/考试页左右滑动切题顺畅可用；[public/sw.js](./public/sw.js) 缓存名升至 `mojuan-cache-v12`。
+  - 左侧栏默认收起为 64px 窄轨、右侧答题卡默认收起并以滑出式遮罩抽屉展开（含头部切换开关），释放完整作答阅读宽度；修复 `useSwipeNavigation` 对 `v-if` 动态挂载舞台容器的响应监听问题，使横屏触控与练习/考试页左右滑动切题顺畅可用。
+
+### 里程碑 14（最新上线）：AList 网盘式题库目录、批量勾选操作与「清除做题记录」
+- **AList 网盘式题库目录与批量管理**（[bankDrive.ts](./src/utils/bankDrive.ts)、[FolderPickerModal.vue](./src/components/shared/FolderPickerModal.vue)、[PcBankListView.vue](./src/components/pc/PcBankListView.vue)、[MobileBankListView.vue](./src/components/mobile/MobileBankListView.vue)、[settings.ts](./src/stores/settings.ts)）：
+  - 支持 **多级嵌套文件夹**（`BankFolder.parentId`、环路保护、目录钻入与可拖拽落放的面包屑导航、`.. 返回上一级` 行）、**网盘列表 / 网格视图切换**、**复选框全选 / Shift 范围连选 / 批量行动栏**（批量移动到任意文件夹、移至根目录、批量清除记录、解散/删除），移动端支持「多选」模式与底部批处理栏。
+- **考试宝风格「清除做题记录」与单题重做**（[server/src/handlers/progress.ts](./server/src/handlers/progress.ts)、[ClearProgressModal.vue](./src/components/shared/ClearProgressModal.vue)、[PcPracticeView.vue](./src/components/pc/PcPracticeView.vue)、[MobilePracticeView.vue](./src/components/mobile/MobilePracticeView.vue)）：
+  - 新增 `POST /api/v1/progress/reset-banks`（支持普通用户按个人隔离清空公共/私有题库进度与断点会话，保留收藏、标疑、复盘笔记、个人标签与历史打卡热力图，可选是否同步移出错题本）。
+  - 题库列表新增 **「只刷未做」** 与 **「清除做题记录」**；刷题页新增顶部 **「清空记录」**、单题 **「重做本题」**（[AnalysisPanel.vue](./src/components/shared/AnalysisPanel.vue)）、答题卡内 **「答对自动下一题」** 快捷开关（[AnswerSheetGrid.vue](./src/components/shared/AnswerSheetGrid.vue)）以及错题本 **「批量移出」**；[public/sw.js](./public/sw.js) 缓存版本升至 `mojuan-cache-v13`。
 
 ---
 

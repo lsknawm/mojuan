@@ -27,6 +27,7 @@ const toast = useToast();
 
 const bankModalOpen = ref(false);
 const editingBank = ref<QuestionBank | null>(null);
+const pendingCreateFolderId = ref<string | null>(null);
 const importModalOpen = ref(false);
 const importDefaultBankId = ref<string | undefined>(undefined);
 const examBank = ref<QuestionBank | null>(null);
@@ -38,13 +39,15 @@ const printItems = computed(() => {
   return questionsStore.getQuestionsByBank(printBank.value.id).map((q) => ({ question: q }));
 });
 
-function openCreateBank() {
+function openCreateBank(folderId?: string | null) {
   editingBank.value = null;
+  pendingCreateFolderId.value = folderId ?? null;
   bankModalOpen.value = true;
 }
 
 function openEditBank(bank: QuestionBank) {
   editingBank.value = bank;
+  pendingCreateFolderId.value = null;
   bankModalOpen.value = true;
 }
 
@@ -59,9 +62,13 @@ async function handleSaveBank(payload: {
     await banksStore.updateBank(editingBank.value.id, payload);
     toast.success('题库信息已更新');
   } else {
-    await banksStore.createBank(payload);
+    const created = await banksStore.createBank(payload);
+    if (pendingCreateFolderId.value) {
+      await settingsStore.moveBankToFolder(created.id, pendingCreateFolderId.value);
+    }
     toast.success(`已创建${payload.visibility === 'public' ? '公共' : '个人'}题库「${payload.name}」`);
   }
+  pendingCreateFolderId.value = null;
   bankModalOpen.value = false;
 }
 
@@ -95,6 +102,28 @@ async function handleOpenPractice(bankId: string, mode: 'practice' | 'memorize')
     bankId,
     questionIds: qs.map((q) => q.id),
     mode,
+    order: 'sequential',
+    viewStyle: 'single',
+  });
+  router.push('/practice');
+}
+
+async function handleOpenUnanswered(bankId: string) {
+  const qs = questionsStore.getQuestionsByBank(bankId).filter((q) => {
+    const prog = questionsStore.getProgress(q.id);
+    return !prog || (prog.attempts === 0 && prog.status === 'unanswered');
+  });
+  if (qs.length === 0) {
+    toast.info('该题库已全部作答！可点击「清除做题记录」重新从头刷题');
+    return;
+  }
+  const bank = banksStore.bankMap.get(bankId);
+  await sessionStore.startSession({
+    title: `${bank?.name || '题库'} · 未做题 (${qs.length})`,
+    sourceType: 'unanswered',
+    bankId,
+    questionIds: qs.map((q) => q.id),
+    mode: 'practice',
     order: 'sequential',
     viewStyle: 'single',
   });
@@ -189,6 +218,7 @@ async function handleResumeLastSession() {
     @smart-import="openSmartImport"
     @open-exam-config="(b) => (examBank = b)"
     @open-practice="handleOpenPractice"
+    @open-unanswered="handleOpenUnanswered"
     @resume-last-session="handleResumeLastSession"
     @open-manage="(bankId) => router.push({ path: '/manage', query: { bankId } })"
     @open-dashboard="dashboardOpen = true"
@@ -202,6 +232,7 @@ async function handleResumeLastSession() {
     @smart-import="openSmartImport"
     @open-exam-config="(b) => (examBank = b)"
     @open-practice="handleOpenPractice"
+    @open-unanswered="handleOpenUnanswered"
     @resume-last-session="handleResumeLastSession"
     @open-manage="(bankId) => router.push({ path: '/manage', query: { bankId } })"
     @open-dashboard="dashboardOpen = true"

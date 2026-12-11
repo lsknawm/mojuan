@@ -11,6 +11,8 @@ import type {
   QuestionBank,
   QuestionProgress,
   QuestionRelation,
+  ResetBankProgressPayload,
+  ResetBankProgressResult,
 } from '@/types/models';
 import {
   isAnalysisMissingStatus,
@@ -305,6 +307,67 @@ export const dbRepo = {
       return;
     }
     await db.progress.put(toPlain(progress));
+  },
+
+  async resetBankProgress(payload: ResetBankProgressPayload): Promise<ResetBankProgressResult> {
+    if (hasAuthToken()) {
+      return remoteRepo.resetBankProgress(payload);
+    }
+    const validIds = Array.from(new Set(payload.bankIds.filter(Boolean)));
+    if (validIds.length === 0) {
+      return { ok: true, bankIds: [], resetProgressCount: 0, deletedSessionIds: [] };
+    }
+    const idSet = new Set(validIds);
+    const clearWrongBook = Boolean(payload.clearWrongBook);
+    const clearSessions = payload.clearSessions !== false;
+    let resetProgressCount = 0;
+    const deletedSessionIds: string[] = [];
+
+    await db.transaction('rw', [db.progress, db.sessions], async () => {
+      const rows = await db.progress.where('bankId').anyOf(validIds).toArray();
+      if (rows.length > 0) {
+        const updated: QuestionProgress[] = rows.map((p) => {
+          const next: QuestionProgress = {
+            ...p,
+            status: 'unanswered',
+            lastAnswer: undefined,
+            lastSelfEval: undefined,
+            attempts: 0,
+            correctCount: 0,
+            wrongCount: 0,
+            consecutiveCorrect: 0,
+            masteredAt: undefined,
+            lastAnsweredAt: undefined,
+          };
+          if (clearWrongBook) {
+            next.inWrongBook = false;
+            next.reviewIntervalDays = undefined;
+            next.nextReviewAt = undefined;
+          }
+          return next;
+        });
+        await db.progress.bulkPut(toPlain(updated));
+        resetProgressCount = updated.length;
+      }
+
+      if (clearSessions) {
+        const allSessions = await db.sessions.toArray();
+        const toDelete = allSessions
+          .filter((s) => s.sourceType === 'bank' && s.bankId && idSet.has(s.bankId))
+          .map((s) => s.id);
+        if (toDelete.length > 0) {
+          await db.sessions.bulkDelete(toDelete);
+          deletedSessionIds.push(...toDelete);
+        }
+      }
+    });
+
+    return {
+      ok: true,
+      bankIds: validIds,
+      resetProgressCount,
+      deletedSessionIds,
+    };
   },
 
   async appendRecord(record: AnswerRecord) {

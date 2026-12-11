@@ -6,6 +6,7 @@ import type { BankFolder } from '@/types/models';
 const props = defineProps<{
   open: boolean;
   editingFolder?: BankFolder | null;
+  parentFolderName?: string | null;
 }>();
 
 const emit = defineEmits<{
@@ -88,6 +89,13 @@ function submit() {
         </div>
 
         <form class="space-y-4 p-5" @submit.prevent="submit">
+          <div
+            v-if="!editingFolder && parentFolderName !== undefined"
+            class="rounded-lg border px-3 py-2 text-xs"
+            style="background-color: var(--bg-canvas); border-color: var(--border-subtle); color: var(--text-muted)"
+          >
+            所属目录：<span class="font-medium" style="color: var(--text-primary)">{{ parentFolderName || '全部题库（根目录）' }}</span>
+          </div>
           <div>
             <label class="mb-1 block text-xs font-medium" style="color: var(--text-secondary)">
               文件夹名称 *

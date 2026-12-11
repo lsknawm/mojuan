@@ -14,6 +14,8 @@ import type {
   QuestionOption,
   QuestionProgress,
   QuestionRelation,
+  ResetBankProgressPayload,
+  ResetBankProgressResult,
   StudyOverviewStats,
   UploadedAudioResult,
   UploadedImageResult,
@@ -180,6 +182,13 @@ export const remoteRepo = {
     await apiRequest(`/api/v1/progress/${encodeURIComponent(progress.questionId)}`, {
       method: 'PUT',
       body: progress,
+    });
+  },
+
+  async resetBankProgress(payload: ResetBankProgressPayload): Promise<ResetBankProgressResult> {
+    return apiRequest<ResetBankProgressResult>('/api/v1/progress/reset-banks', {
+      method: 'POST',
+      body: payload,
     });
   },
 

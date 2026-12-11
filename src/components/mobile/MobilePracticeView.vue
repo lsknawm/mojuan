@@ -11,6 +11,7 @@ import {
   Flag,
   LayoutGrid,
   LayoutList,
+  RotateCcw,
   Send,
   Shuffle,
   SquareStack,
@@ -19,16 +20,19 @@ import {
 import QuestionRenderer from '@/components/shared/QuestionRenderer.vue';
 import AnalysisPanel from '@/components/shared/AnalysisPanel.vue';
 import AnswerSheetGrid from '@/components/shared/AnswerSheetGrid.vue';
+import ClearProgressModal from '@/components/shared/ClearProgressModal.vue';
 import ExamReportView from '@/components/shared/ExamReportView.vue';
 import RelationCompareContent from '@/components/shared/RelationCompareContent.vue';
 import MobileBottomSheet from './MobileBottomSheet.vue';
 import type { PracticeMode, Question, ResolvedRelation } from '@/types/models';
+import { useBanksStore } from '@/stores/banks';
 import { useSessionStore } from '@/stores/session';
 import { useQuestionsStore } from '@/stores/questions';
 import { useDeviceLayout } from '@/composables/useDeviceLayout';
 import { useKeyboardShortcuts } from '@/composables/useKeyboardShortcuts';
 import { useQuizEngine } from '@/composables/useQuizEngine';
 import { useSwipeNavigation } from '@/composables/useSwipeNavigation';
+import { useToast } from '@/composables/useToast';
 import { formatDuration } from '@/utils/id';
 
 const emit = defineEmits<{
@@ -36,15 +40,19 @@ const emit = defineEmits<{
 }>();
 
 const router = useRouter();
+const banksStore = useBanksStore();
 const sessionStore = useSessionStore();
 const questionsStore = useQuestionsStore();
 const { isTablet } = useDeviceLayout();
 const engine = useQuizEngine();
+const toast = useToast();
 
 const swipeAreaRef = ref<HTMLElement | null>(null);
 const questionRendererRef = ref<InstanceType<typeof QuestionRenderer> | null>(null);
 const sheetOpen = ref(false);
 const activeRelation = ref<ResolvedRelation | null>(null);
+const clearModalOpen = ref(false);
+const clearingBusy = ref(false);
 
 const session = computed(() => sessionStore.activeSession);
 const questions = computed(() => sessionStore.activeQuestions);
@@ -52,6 +60,54 @@ const currentQ = computed(() => sessionStore.currentQuestion);
 const isExamReport = computed(
   () => session.value?.mode === 'exam' && session.value?.examSubmitted,
 );
+
+const isBankPracticeSession = computed(
+  () => Boolean(session.value?.sourceType === 'bank' && session.value?.bankId),
+);
+
+const clearTargetInfo = computed(() => {
+  const s = session.value;
+  if (!s) return { names: [], answered: 0, wrong: 0 };
+  if (s.sourceType === 'bank' && s.bankId) {
+    const bank = banksStore.bankMap.get(s.bankId);
+    const st = banksStore.getStats(s.bankId);
+    const sessCount = Object.keys(s.answers).length;
+    return {
+      names: [bank?.name || s.title],
+      answered: Math.max(st.answered, sessCount),
+      wrong: st.wrongInBook,
+    };
+  }
+  return {
+    names: [s.title],
+    answered: Object.keys(s.answers).length,
+    wrong: 0,
+  };
+});
+
+async function handleConfirmClearRecords(options: { clearWrongBook: boolean }) {
+  const s = session.value;
+  if (!s || clearingBusy.value) return;
+  clearingBusy.value = true;
+  try {
+    if (s.sourceType === 'bank' && s.bankId) {
+      await questionsStore.resetBanksProgress([s.bankId], {
+        clearWrongBook: options.clearWrongBook,
+        keepSessionId: s.id,
+      });
+      toast.success('已清除本题库做题记录，已回到第 1 题');
+    } else {
+      await sessionStore.resetCurrentSessionAnswers();
+      toast.success('已重置当前练习记录，已回到第 1 题');
+    }
+    clearModalOpen.value = false;
+    sheetOpen.value = false;
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '清除记录失败');
+  } finally {
+    clearingBusy.value = false;
+  }
+}
 
 const progressPercent = computed(() => {
   if (!session.value || questions.value.length === 0) return 0;
@@ -281,6 +337,18 @@ const modeTabs: Array<{ key: PracticeMode; label: string }> = [
             <LayoutList v-else class="h-3.5 w-3.5" />
           </button>
 
+          <button
+            v-if="!isExamReport"
+            type="button"
+            data-testid="btn-clear-practice-records"
+            class="flex h-8 w-8 items-center justify-center rounded-lg border"
+            style="border-color: var(--border-subtle); color: var(--text-muted)"
+            title="清除做题记录"
+            @click="clearModalOpen = true"
+          >
+            <RotateCcw class="h-3.5 w-3.5" />
+          </button>
+
           <div
             class="tabular-nums inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium"
             style="background-color: var(--bg-subtle); color: var(--text-secondary)"
@@ -398,11 +466,13 @@ const modeTabs: Array<{ key: PracticeMode; label: string }> = [
           :relations="questionsStore.getRelationsFor(currentQ.id)"
           :submitted="Boolean(session.answers[currentQ.id]?.submitted)"
           :is-correct="session.answers[currentQ.id]?.isCorrect"
+          :can-redo="session.mode === 'practice'"
           @save-note="(note) => engine.saveNote(currentQ!, note)"
           @remove-wrong-book="engine.removeFromWrongBook(currentQ!)"
           @add-wrong-book="questionsStore.manualAddWrongBook(currentQ!)"
           @open-relation="(rel) => (activeRelation = rel)"
           @add-relation="emit('openRelationPicker', currentQ!.id)"
+          @redo-question="sessionStore.clearQuestionAnswer(currentQ!.id)"
         />
       </template>
 
@@ -443,11 +513,13 @@ const modeTabs: Array<{ key: PracticeMode; label: string }> = [
               :relations="questionsStore.getRelationsFor(q.id)"
               :submitted="Boolean(session.answers[q.id]?.submitted)"
               :is-correct="session.answers[q.id]?.isCorrect"
+              :can-redo="session.mode === 'practice'"
               @save-note="(note) => engine.saveNote(q, note)"
               @remove-wrong-book="engine.removeFromWrongBook(q)"
               @add-wrong-book="questionsStore.manualAddWrongBook(q)"
               @open-relation="(rel) => (activeRelation = rel)"
               @add-relation="emit('openRelationPicker', q.id)"
+              @redo-question="sessionStore.clearQuestionAnswer(q.id)"
             />
           </div>
         </div>
@@ -529,16 +601,29 @@ const modeTabs: Array<{ key: PracticeMode; label: string }> = [
 
     <!-- Answer Sheet Bottom Sheet -->
     <MobileBottomSheet :open="sheetOpen" title="答题卡" @close="sheetOpen = false">
-      <AnswerSheetGrid
-        :session="session"
-        :questions="questions"
-        :progress-map="questionsStore.progressMap"
-        @jump="handleSheetJump"
-        @submit-exam="
-          sheetOpen = false;
-          sessionStore.submitExam();
-        "
-      />
+      <div class="space-y-3">
+        <AnswerSheetGrid
+          :session="session"
+          :questions="questions"
+          :progress-map="questionsStore.progressMap"
+          @jump="handleSheetJump"
+          @submit-exam="
+            sheetOpen = false;
+            sessionStore.submitExam();
+          "
+        />
+        <button
+          v-if="!isExamReport"
+          type="button"
+          data-testid="mobile-sheet-clear-records"
+          class="flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border text-xs font-medium"
+          style="border-color: var(--wrong-border); color: var(--wrong-text)"
+          @click="clearModalOpen = true"
+        >
+          <RotateCcw class="h-3.5 w-3.5" />
+          <span>清除做题记录并重刷</span>
+        </button>
+      </div>
     </MobileBottomSheet>
 
     <!-- Related Question Comparison Bottom Sheet -->
@@ -553,6 +638,17 @@ const modeTabs: Array<{ key: PracticeMode; label: string }> = [
         @unlinked="activeRelation = null"
       />
     </MobileBottomSheet>
+
+    <ClearProgressModal
+      :open="clearModalOpen"
+      :bank-names="clearTargetInfo.names"
+      :answered-count="clearTargetInfo.answered"
+      :wrong-book-count="clearTargetInfo.wrong"
+      :session-only="!isBankPracticeSession"
+      :busy="clearingBusy"
+      @close="clearModalOpen = false"
+      @confirm="handleConfirmClearRecords"
+    />
   </div>
 
   <div

@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue';
 import { Clock, Send } from 'lucide-vue-next';
 import type { PracticeSession, Question, QuestionProgress } from '@/types/models';
+import { useSettingsStore } from '@/stores/settings';
 import { formatDuration } from '@/utils/id';
 
 type SheetFilter = 'all' | 'unanswered' | 'wrong' | 'doubt';
@@ -18,6 +19,7 @@ const emit = defineEmits<{
   submitExam: [];
 }>();
 
+const settingsStore = useSettingsStore();
 const activeFilter = ref<SheetFilter>('all');
 
 const answeredCount = computed(() => {
@@ -230,5 +232,29 @@ function getCellStyle(status: CellStatus, isCurrent: boolean) {
       <Send class="h-4 w-4" />
       <span>交卷并查看成绩</span>
     </button>
+
+    <!-- Practice UX Quick Toggle -->
+    <label
+      v-if="session.mode === 'practice'"
+      class="mt-1 flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-xs"
+      style="
+        background-color: var(--bg-canvas);
+        border-color: var(--border-subtle);
+        color: var(--text-secondary);
+      "
+    >
+      <span>答对自动下一题</span>
+      <input
+        type="checkbox"
+        data-testid="toggle-auto-next"
+        :checked="settingsStore.settings.autoNextOnCorrect"
+        class="h-3.5 w-3.5 cursor-pointer accent-[var(--accent)]"
+        @change="
+          settingsStore.updateSettings({
+            autoNextOnCorrect: !settingsStore.settings.autoNextOnCorrect,
+          })
+        "
+      />
+    </label>
   </div>
 </template>

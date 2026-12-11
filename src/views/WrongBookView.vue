@@ -127,11 +127,27 @@ async function startDueReviewPractice() {
   router.push('/practice');
 }
 
+const confirmBatchRemove = ref(false);
+
 async function handleRemove(qId: string) {
   const q = questionsStore.questionMap.get(qId);
   if (!q) return;
   await questionsStore.manualRemoveWrongBook(q);
   toast.success('已移出错题本（斩题完成）');
+}
+
+async function handleBatchRemoveWrong() {
+  if (items.value.length === 0) return;
+  if (!confirmBatchRemove.value) {
+    confirmBatchRemove.value = true;
+    window.setTimeout(() => {
+      confirmBatchRemove.value = false;
+    }, 3500);
+    return;
+  }
+  const count = await questionsStore.batchRemoveWrongBook(items.value.map((i) => i.question.id));
+  confirmBatchRemove.value = false;
+  toast.success(`已批量移出 ${count} 道错题`);
 }
 </script>
 
@@ -227,6 +243,24 @@ async function handleRemove(qId: string) {
           >
             <Play class="h-3.5 w-3.5" />
             <span>专项重刷 ({{ items.length }})</span>
+          </button>
+
+          <button
+            v-if="items.length > 0"
+            type="button"
+            data-testid="btn-batch-remove-wrong"
+            class="inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors"
+            :style="{
+              backgroundColor: confirmBatchRemove ? 'var(--wrong)' : 'var(--bg-surface)',
+              borderColor: 'var(--wrong-border)',
+              color: confirmBatchRemove ? '#fff' : 'var(--wrong-text)',
+            }"
+            @click="handleBatchRemoveWrong"
+          >
+            <Scissors class="h-3.5 w-3.5" />
+            <span>
+              {{ confirmBatchRemove ? `确认移出 ${items.length} 题？` : `批量移出 (${items.length})` }}
+            </span>
           </button>
         </div>
       </div>

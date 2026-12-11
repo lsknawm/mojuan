@@ -5,6 +5,8 @@ import type {
   PracticeSession,
   QuestionProgress,
   QuestionRelation,
+  ResetBankProgressPayload,
+  ResetBankProgressResult,
   StudyDailyActivity,
   StudyExamTrendPoint,
   StudyOverviewStats,
@@ -15,12 +17,14 @@ import { type AuthContext, newId } from '../auth';
 import {
   loadAccessibleQuestions,
   loadUserProgressMap,
+  loadUserSettings,
   normalizeTagSlice,
   toSqlBool,
   upsertUserProgress,
+  withTransaction,
 } from '../db';
 import { readJsonBody, writeError, writeJson } from '../httpUtils';
-import { canViewBank } from './banks';
+import { canViewBank, getBankRecord } from './banks';
 import type { HandlerContext } from './context';
 import { getQuestionWithBank } from './questions';
 
@@ -420,4 +424,127 @@ export function handleGetStudyStats(
   };
 
   writeJson(res, 200, stats);
+}
+
+export async function handleResetBanksProgress(
+  ctx: HandlerContext,
+  req: IncomingMessage,
+  res: ServerResponse,
+  ac: AuthContext,
+): Promise<void> {
+  const body = await readJsonBody<Partial<ResetBankProgressPayload>>(req, '重置请求格式错误');
+  const requestedIds = Array.from(
+    new Set(
+      (Array.isArray(body.bankIds) ? body.bankIds : [])
+        .map((id) => String(id ?? '').trim())
+        .filter(Boolean),
+    ),
+  );
+  if (requestedIds.length === 0) {
+    writeError(res, 400, '请至少选择一个题库');
+    return;
+  }
+
+  const validBankIds: string[] = [];
+  for (const id of requestedIds) {
+    const bank = getBankRecord(ctx.db, id);
+    if (bank && canViewBank(bank, ac.user)) {
+      validBankIds.push(id);
+    }
+  }
+  if (validBankIds.length === 0) {
+    writeError(res, 404, '未找到可操作的题库');
+    return;
+  }
+
+  const clearWrongBook = Boolean(body.clearWrongBook);
+  const clearSessions = body.clearSessions !== false;
+  const validSet = new Set(validBankIds);
+
+  let resetProgressCount = 0;
+  const deletedSessionIds: string[] = [];
+
+  withTransaction(ctx.db, () => {
+    const resetStmt = clearWrongBook
+      ? ctx.db.prepare(
+          `UPDATE user_progress
+           SET status = 'unanswered',
+               last_answer_json = NULL,
+               last_self_eval = NULL,
+               attempts = 0,
+               correct_count = 0,
+               wrong_count = 0,
+               consecutive_correct = 0,
+               mastered_at = NULL,
+               last_answered_at = NULL,
+               in_wrong_book = 0,
+               review_interval_days = NULL,
+               next_review_at = NULL
+           WHERE user_id = ? AND bank_id = ?`,
+        )
+      : ctx.db.prepare(
+          `UPDATE user_progress
+           SET status = 'unanswered',
+               last_answer_json = NULL,
+               last_self_eval = NULL,
+               attempts = 0,
+               correct_count = 0,
+               wrong_count = 0,
+               consecutive_correct = 0,
+               mastered_at = NULL,
+               last_answered_at = NULL
+           WHERE user_id = ? AND bank_id = ?`,
+        );
+
+    for (const bankId of validBankIds) {
+      const info = resetStmt.run(ac.user.id, bankId);
+      resetProgressCount += Number(info.changes ?? 0);
+    }
+
+    if (clearSessions) {
+      const sessRows = ctx.db
+        .prepare(`SELECT id, payload_json FROM practice_sessions WHERE user_id = ?`)
+        .all(ac.user.id) as Array<{ id: string; payload_json: string }>;
+
+      const delStmt = ctx.db.prepare(
+        `DELETE FROM practice_sessions WHERE id = ? AND user_id = ?`,
+      );
+      for (const row of sessRows) {
+        try {
+          const parsed = JSON.parse(row.payload_json) as PracticeSession;
+          if (parsed.sourceType === 'bank' && parsed.bankId && validSet.has(parsed.bankId)) {
+            delStmt.run(row.id, ac.user.id);
+            deletedSessionIds.push(row.id);
+          }
+        } catch {
+          // ignore malformed session payload
+        }
+      }
+
+      if (deletedSessionIds.length > 0) {
+        const deletedSet = new Set(deletedSessionIds);
+        const settings = loadUserSettings(ctx.db, ac.user.id);
+        if (settings.lastActiveSessionId && deletedSet.has(settings.lastActiveSessionId)) {
+          delete settings.lastActiveSessionId;
+          ctx.db
+            .prepare(
+              `INSERT INTO user_settings (user_id, settings_json, updated_at)
+               VALUES (?, ?, ?)
+               ON CONFLICT(user_id) DO UPDATE SET
+                 settings_json = excluded.settings_json,
+                 updated_at = excluded.updated_at`,
+            )
+            .run(ac.user.id, JSON.stringify(settings), Date.now());
+        }
+      }
+    }
+  });
+
+  const result: ResetBankProgressResult = {
+    ok: true,
+    bankIds: validBankIds,
+    resetProgressCount,
+    deletedSessionIds,
+  };
+  writeJson(res, 200, result);
 }

@@ -10,6 +10,7 @@ import type {
   QuestionProgress,
   QuestionRelation,
   RelationKind,
+  ResetBankProgressResult,
   ResolvedRelation,
 } from '@/types/models';
 import { summarizeAnalysisStatuses } from '@/utils/analysis';
@@ -30,6 +31,7 @@ import {
 import { hasAuthToken } from '@/api/client';
 import { remoteRepo } from '@/api/remoteRepo';
 import { useBanksStore } from './banks';
+import { useSessionStore } from './session';
 import { useSettingsStore } from './settings';
 
 export const useQuestionsStore = defineStore('questions', () => {
@@ -626,6 +628,75 @@ export const useQuestionsStore = defineStore('questions', () => {
     return totalUpdated;
   }
 
+  async function resetBanksProgress(
+    bankIds: string[],
+    options?: { clearWrongBook?: boolean; keepSessionId?: string },
+  ): Promise<ResetBankProgressResult> {
+    const validIds = Array.from(new Set(bankIds.filter(Boolean)));
+    if (validIds.length === 0) {
+      return { ok: true, bankIds: [], resetProgressCount: 0, deletedSessionIds: [] };
+    }
+    const res = await dbRepo.resetBankProgress({
+      bankIds: validIds,
+      clearWrongBook: Boolean(options?.clearWrongBook),
+      clearSessions: !options?.keepSessionId,
+    });
+
+    const idSet = new Set(res.bankIds);
+    const clearWrongBook = Boolean(options?.clearWrongBook);
+    for (const [qid, prog] of Object.entries(progressMap.value)) {
+      if (!idSet.has(prog.bankId)) continue;
+      progressMap.value[qid] = {
+        ...prog,
+        status: 'unanswered',
+        lastAnswer: undefined,
+        lastSelfEval: undefined,
+        attempts: 0,
+        correctCount: 0,
+        wrongCount: 0,
+        consecutiveCorrect: 0,
+        masteredAt: undefined,
+        lastAnsweredAt: undefined,
+        ...(clearWrongBook
+          ? {
+              inWrongBook: false,
+              reviewIntervalDays: undefined,
+              nextReviewAt: undefined,
+            }
+          : {}),
+      };
+    }
+
+    const sessionStore = useSessionStore();
+    if (options?.keepSessionId) {
+      const staleIds = sessionStore.sessions
+        .filter((s) => s.sourceType === 'bank' && s.bankId && idSet.has(s.bankId) && s.id !== options.keepSessionId)
+        .map((s) => s.id);
+      for (const sid of staleIds) {
+        await dbRepo.deleteSession(sid).catch(() => {});
+      }
+      await sessionStore.purgeBankSessions(res.bankIds, options.keepSessionId);
+    } else {
+      await sessionStore.purgeBankSessions(res.bankIds);
+    }
+
+    return res;
+  }
+
+  async function batchRemoveWrongBook(questionIds: string[]): Promise<number> {
+    const uniqueIds = Array.from(new Set(questionIds.filter(Boolean)));
+    let removed = 0;
+    for (const qid of uniqueIds) {
+      const base = progressMap.value[qid];
+      if (!base || !base.inWrongBook) continue;
+      const next = removeFromWrongBook(base);
+      progressMap.value[qid] = next;
+      await dbRepo.upsertProgress(next);
+      removed += 1;
+    }
+    return removed;
+  }
+
   return {
     questions,
     progressMap,
@@ -665,5 +736,7 @@ export const useQuestionsStore = defineStore('questions', () => {
     toggleQuestionTag,
     setQuestionAnalysisReview,
     batchSetQuestionAnalysisReview,
+    resetBanksProgress,
+    batchRemoveWrongBook,
   };
 });

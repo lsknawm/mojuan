@@ -45,4 +45,5 @@ export const DEFAULT_SETTINGS: AppSettings = {
   showTimerInPractice: true,
   fontSizeScale: 'md',
   sidebarCollapsed: false,
+  bankViewMode: 'list',
 };

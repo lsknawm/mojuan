@@ -353,6 +353,13 @@ export const useSessionStore = defineStore('session', () => {
     return summary;
   }
 
+  async function clearQuestionAnswer(questionId: string) {
+    const s = activeSession.value;
+    if (!s || !s.answers[questionId]) return;
+    delete s.answers[questionId];
+    await persistSession(s);
+  }
+
   async function resetCurrentSessionAnswers() {
     const s = activeSession.value;
     if (!s) return;
@@ -364,6 +371,38 @@ export const useSessionStore = defineStore('session', () => {
     s.examScore = undefined;
     s.completedAt = undefined;
     await persistSession(s);
+  }
+
+  async function purgeBankSessions(bankIds: string[], keepSessionId?: string) {
+    const idSet = new Set(bankIds.filter(Boolean));
+    if (idSet.size === 0) return;
+
+    const removedIds = new Set<string>();
+    sessions.value = sessions.value.filter((s) => {
+      const match = s.sourceType === 'bank' && s.bankId && idSet.has(s.bankId);
+      if (match && s.id !== keepSessionId) {
+        removedIds.add(s.id);
+        return false;
+      }
+      return true;
+    });
+
+    if (keepSessionId && activeSessionId.value === keepSessionId) {
+      await resetCurrentSessionAnswers();
+    } else if (activeSessionId.value && removedIds.has(activeSessionId.value)) {
+      activeSessionId.value = sessions.value[0]?.id ?? null;
+    }
+
+    const settingsStore = useSettingsStore();
+    if (
+      settingsStore.settings.lastActiveSessionId &&
+      removedIds.has(settingsStore.settings.lastActiveSessionId)
+    ) {
+      settingsStore.settings = {
+        ...settingsStore.settings,
+        lastActiveSessionId: undefined,
+      };
+    }
   }
 
   function findLatestBankSession(bankId: string): PracticeSession | undefined {
@@ -390,7 +429,9 @@ export const useSessionStore = defineStore('session', () => {
     submitQuestionAnswer,
     toggleRevealAnalysis,
     submitExam,
+    clearQuestionAnswer,
     resetCurrentSessionAnswers,
+    purgeBankSessions,
     findLatestBankSession,
     persistSession,
   };

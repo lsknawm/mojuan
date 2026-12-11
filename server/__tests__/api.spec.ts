@@ -1990,6 +1990,153 @@ describe('MoJuan Pure-TS Backend API', () => {
     expect(inboxAfter.status).toBe(200);
     expect(inboxAfter.data.batches.map((b: { id: string }) => b.id)).toEqual([keepBatchId]);
   });
+
+  it('resets bank progress and bank sessions cleanly via POST /api/v1/progress/reset-banks with per-user isolation', async () => {
+    const { baseUrl } = await setupTestServer();
+
+    // 1. Admin creates a public bank and 2 questions
+    const adminReg = await doReq(baseUrl, 'POST', '/api/v1/auth/register', undefined, {
+      username: 'reset_admin',
+      password: 'password123',
+      displayName: 'Admin',
+    });
+    expect(adminReg.status).toBe(201);
+    const adminTok = adminReg.data.token as string;
+
+    const bankRes = await doReq(baseUrl, 'POST', '/api/v1/banks', adminTok, {
+      name: '408 公共测试库',
+      category: '408',
+      visibility: 'public',
+    });
+    expect(bankRes.status).toBe(201);
+    const pubBankId = bankRes.data.bank.id as string;
+
+    const q1Res = await doReq(baseUrl, 'POST', '/api/v1/questions', adminTok, {
+      bankId: pubBankId,
+      type: 'single',
+      stem: '公库题1',
+      options: ['A. 对', 'B. 错'],
+      answer: 'A',
+    });
+    const q1Id = q1Res.data.question.id as string;
+
+    // 2. Both Admin and Regular User (bob) save progress on the public bank
+    await doReq(baseUrl, 'PUT', `/api/v1/progress/${q1Id}`, adminTok, {
+      bankId: pubBankId,
+      status: 'correct',
+      lastAnswer: 'A',
+      attempts: 1,
+      correctCount: 1,
+    });
+
+    const bobReg = await doReq(baseUrl, 'POST', '/api/v1/auth/register', undefined, {
+      username: 'reset_bob',
+      password: 'password123',
+      displayName: 'Bob',
+    });
+    expect(bobReg.status).toBe(201);
+    const bobTok = bobReg.data.token as string;
+
+    await doReq(baseUrl, 'PUT', `/api/v1/progress/${q1Id}`, bobTok, {
+      bankId: pubBankId,
+      status: 'wrong',
+      lastAnswer: 'B',
+      attempts: 2,
+      wrongCount: 2,
+      inWrongBook: true,
+      isStarred: true,
+      isDoubt: true,
+      note: '重点再做一遍',
+      personalTags: ['高频难点'],
+      reviewIntervalDays: 1,
+      nextReviewAt: Date.now() + 86_400_000,
+    });
+
+    await doReq(baseUrl, 'PUT', '/api/v1/sessions/sess_bob_bank', bobTok, {
+      id: 'sess_bob_bank',
+      title: '408 公共测试库',
+      sourceType: 'bank',
+      bankId: pubBankId,
+      mode: 'practice',
+      order: 'sequential',
+      viewStyle: 'single',
+      questionIds: [q1Id],
+      currentIndex: 0,
+      answers: { [q1Id]: { userAnswer: 'B', submitted: true, isCorrect: false } },
+      elapsedSec: 25,
+      examDurationSec: 300,
+      examRemainingSec: 300,
+      examSubmitted: false,
+      startedAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+
+    await doReq(baseUrl, 'PUT', '/api/v1/settings', bobTok, {
+      id: 'default',
+      theme: 'light',
+      layoutPreference: 'auto',
+      autoNextOnCorrect: false,
+      autoNextDelayMs: 650,
+      wrongBookAutoRemove: true,
+      wrongBookRemoveThreshold: 2,
+      showTimerInPractice: true,
+      fontSizeScale: 'md',
+      sidebarCollapsed: false,
+      lastActiveSessionId: 'sess_bob_bank',
+    });
+
+    // 3. Regular user bob resets progress on public bank WITHOUT clearing wrong book
+    const resetKeepWrong = await doReq(
+      baseUrl,
+      'POST',
+      '/api/v1/progress/reset-banks',
+      bobTok,
+      { bankIds: [pubBankId], clearWrongBook: false },
+    );
+    expect(resetKeepWrong.status).toBe(200);
+    expect(resetKeepWrong.data.resetProgressCount).toBe(1);
+    expect(resetKeepWrong.data.deletedSessionIds).toEqual(['sess_bob_bank']);
+
+    const bobBoot1 = await doReq(baseUrl, 'GET', '/api/v1/bootstrap', bobTok);
+    const bobProg1 = bobBoot1.data.progress.find(
+      (p: { questionId: string }) => p.questionId === q1Id,
+    );
+    expect(bobProg1.status).toBe('unanswered');
+    expect(bobProg1.attempts).toBe(0);
+    expect(bobProg1.inWrongBook).toBe(true);
+    expect(bobProg1.isStarred).toBe(true);
+    expect(bobProg1.isDoubt).toBe(true);
+    expect(bobProg1.note).toBe('重点再做一遍');
+    expect(bobProg1.personalTags).toEqual(['高频难点']);
+    expect(bobBoot1.data.sessions).toHaveLength(0);
+    expect(bobBoot1.data.settings.lastActiveSessionId).toBeUndefined();
+
+    // Admin's progress on the same public bank remains untouched!
+    const adminBoot = await doReq(baseUrl, 'GET', '/api/v1/bootstrap', adminTok);
+    const adminProg = adminBoot.data.progress.find(
+      (p: { questionId: string }) => p.questionId === q1Id,
+    );
+    expect(adminProg.status).toBe('correct');
+    expect(adminProg.attempts).toBe(1);
+
+    // 4. Bob resets again WITH clearWrongBook: true -> clears inWrongBook & SRS while preserving stars/notes
+    const resetAll = await doReq(
+      baseUrl,
+      'POST',
+      '/api/v1/progress/reset-banks',
+      bobTok,
+      { bankIds: [pubBankId], clearWrongBook: true },
+    );
+    expect(resetAll.status).toBe(200);
+    const bobBoot2 = await doReq(baseUrl, 'GET', '/api/v1/bootstrap', bobTok);
+    const bobProg2 = bobBoot2.data.progress.find(
+      (p: { questionId: string }) => p.questionId === q1Id,
+    );
+    expect(bobProg2.inWrongBook).toBe(false);
+    expect(bobProg2.nextReviewAt).toBeUndefined();
+    expect(bobProg2.isStarred).toBe(true);
+    expect(bobProg2.note).toBe('重点再做一遍');
+  });
 });
 
 

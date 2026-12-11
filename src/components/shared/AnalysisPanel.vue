@@ -36,6 +36,7 @@ const props = defineProps<{
   relations: ResolvedRelation[];
   isCorrect?: boolean;
   submitted?: boolean;
+  canRedo?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -44,6 +45,7 @@ const emit = defineEmits<{
   addWrongBook: [];
   openRelation: [rel: ResolvedRelation];
   addRelation: [];
+  redoQuestion: [];
 }>();
 
 const questionsStore = useQuestionsStore();
@@ -260,7 +262,23 @@ async function handleNoteImagePick(e: Event) {
         </div>
       </div>
 
-      <div class="flex items-center gap-2">
+      <div class="flex flex-wrap items-center gap-2">
+        <button
+          v-if="canRedo && submitted"
+          type="button"
+          data-testid="btn-redo-question"
+          class="inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors"
+          style="
+            background-color: var(--bg-surface);
+            border-color: var(--border-strong);
+            color: var(--text-primary);
+          "
+          title="清除本题当前会话作答，重新作答一次"
+          @click="emit('redoQuestion')"
+        >
+          <RotateCcw class="h-3.5 w-3.5" />
+          重做本题
+        </button>
         <button
           v-if="progress?.inWrongBook"
           type="button"

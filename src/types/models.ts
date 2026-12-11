@@ -242,6 +242,7 @@ export interface BankFolder {
   id: string;
   name: string;
   color?: string;
+  parentId?: string | null;
   collapsed?: boolean;
   createdAt: number;
 }
@@ -260,6 +261,7 @@ export interface AppSettings {
   lastActiveSessionId?: string;
   bankFolders?: BankFolder[];
   bankFolderMap?: Record<string, string>;
+  bankViewMode?: 'list' | 'grid';
 }
 
 export interface BackupPayload {
@@ -525,5 +527,18 @@ export interface StudyOverviewStats {
   wrongBookCount: number;
   tagMastery: StudyTagMastery[];
   examTrend: StudyExamTrendPoint[];
+}
+
+export interface ResetBankProgressPayload {
+  bankIds: string[];
+  clearWrongBook?: boolean;
+  clearSessions?: boolean;
+}
+
+export interface ResetBankProgressResult {
+  ok: boolean;
+  bankIds: string[];
+  resetProgressCount: number;
+  deletedSessionIds: string[];
 }
 

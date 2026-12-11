@@ -10,6 +10,7 @@ import {
   HelpCircle,
   LayoutGrid,
   LayoutList,
+  RotateCcw,
   Shuffle,
   SquareStack,
   X,
@@ -17,15 +18,18 @@ import {
 import QuestionRenderer from '@/components/shared/QuestionRenderer.vue';
 import AnalysisPanel from '@/components/shared/AnalysisPanel.vue';
 import AnswerSheetGrid from '@/components/shared/AnswerSheetGrid.vue';
+import ClearProgressModal from '@/components/shared/ClearProgressModal.vue';
 import ExamReportView from '@/components/shared/ExamReportView.vue';
 import PcRelationDrawer from './PcRelationDrawer.vue';
 import type { PracticeMode, Question, ResolvedRelation } from '@/types/models';
+import { useBanksStore } from '@/stores/banks';
 import { useSessionStore } from '@/stores/session';
 import { useQuestionsStore } from '@/stores/questions';
 import { useDeviceLayout } from '@/composables/useDeviceLayout';
 import { useQuizEngine } from '@/composables/useQuizEngine';
 import { useKeyboardShortcuts } from '@/composables/useKeyboardShortcuts';
 import { useSwipeNavigation } from '@/composables/useSwipeNavigation';
+import { useToast } from '@/composables/useToast';
 
 const props = defineProps<{
   modalBlocked?: boolean;
@@ -37,15 +41,19 @@ const emit = defineEmits<{
 }>();
 
 const router = useRouter();
+const banksStore = useBanksStore();
 const sessionStore = useSessionStore();
 const questionsStore = useQuestionsStore();
 const { isCompactDesktop } = useDeviceLayout();
 const engine = useQuizEngine();
+const toast = useToast();
 
 const activeRelation = ref<ResolvedRelation | null>(null);
 const questionRendererRef = ref<InstanceType<typeof QuestionRenderer> | null>(null);
 const swipeAreaRef = ref<HTMLElement | null>(null);
 const rightSheetOpen = ref(!isCompactDesktop.value);
+const clearModalOpen = ref(false);
+const clearingBusy = ref(false);
 
 watch(isCompactDesktop, (compact) => {
   rightSheetOpen.value = !compact;
@@ -57,6 +65,53 @@ const currentQ = computed(() => sessionStore.currentQuestion);
 const isExamReport = computed(
   () => session.value?.mode === 'exam' && session.value?.examSubmitted,
 );
+
+const isBankPracticeSession = computed(
+  () => Boolean(session.value?.sourceType === 'bank' && session.value?.bankId),
+);
+
+const clearTargetInfo = computed(() => {
+  const s = session.value;
+  if (!s) return { names: [], answered: 0, wrong: 0 };
+  if (s.sourceType === 'bank' && s.bankId) {
+    const bank = banksStore.bankMap.get(s.bankId);
+    const st = banksStore.getStats(s.bankId);
+    const sessCount = Object.keys(s.answers).length;
+    return {
+      names: [bank?.name || s.title],
+      answered: Math.max(st.answered, sessCount),
+      wrong: st.wrongInBook,
+    };
+  }
+  return {
+    names: [s.title],
+    answered: Object.keys(s.answers).length,
+    wrong: 0,
+  };
+});
+
+async function handleConfirmClearRecords(options: { clearWrongBook: boolean }) {
+  const s = session.value;
+  if (!s || clearingBusy.value) return;
+  clearingBusy.value = true;
+  try {
+    if (s.sourceType === 'bank' && s.bankId) {
+      await questionsStore.resetBanksProgress([s.bankId], {
+        clearWrongBook: options.clearWrongBook,
+        keepSessionId: s.id,
+      });
+      toast.success('已清除本题库做题记录，已回到第 1 题');
+    } else {
+      await sessionStore.resetCurrentSessionAnswers();
+      toast.success('已重置当前练习记录，已回到第 1 题');
+    }
+    clearModalOpen.value = false;
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '清除记录失败');
+  } finally {
+    clearingBusy.value = false;
+  }
+}
 
 function shouldShowAnalysis(q: Question): boolean {
   const s = session.value;
@@ -209,6 +264,12 @@ const modeTabs: Array<{ key: PracticeMode; label: string }> = [
           <span class="truncate text-sm font-semibold" style="color: var(--text-primary)">
             {{ session.title }}
           </span>
+          <span
+            class="tabular-nums hidden shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-medium sm:inline-block"
+            style="background-color: var(--bg-subtle); color: var(--text-muted)"
+          >
+            {{ session.currentIndex + 1 }}/{{ questions.length }}
+          </span>
         </div>
 
         <div class="flex shrink-0 items-center gap-1.5">
@@ -270,6 +331,23 @@ const modeTabs: Array<{ key: PracticeMode; label: string }> = [
             <SquareStack v-if="session.viewStyle === 'single'" class="h-3.5 w-3.5" />
             <LayoutList v-else class="h-3.5 w-3.5" />
             <span>{{ session.viewStyle === 'single' ? '逐题' : '整卷' }}</span>
+          </button>
+
+          <button
+            v-if="!isExamReport"
+            type="button"
+            data-testid="btn-clear-practice-records"
+            class="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 text-xs font-medium"
+            style="
+              background-color: var(--bg-surface);
+              border-color: var(--border-subtle);
+              color: var(--text-secondary);
+            "
+            title="清除做题记录并重新刷题"
+            @click="clearModalOpen = true"
+          >
+            <RotateCcw class="h-3.5 w-3.5" />
+            <span class="hidden lg:inline">清空记录</span>
           </button>
 
           <button
@@ -372,11 +450,13 @@ const modeTabs: Array<{ key: PracticeMode; label: string }> = [
               :relations="questionsStore.getRelationsFor(currentQ.id)"
               :submitted="Boolean(session.answers[currentQ.id]?.submitted)"
               :is-correct="session.answers[currentQ.id]?.isCorrect"
+              :can-redo="session.mode === 'practice'"
               @save-note="(note) => engine.saveNote(currentQ!, note)"
               @remove-wrong-book="engine.removeFromWrongBook(currentQ!)"
               @add-wrong-book="questionsStore.manualAddWrongBook(currentQ!)"
               @open-relation="(rel) => (activeRelation = rel)"
               @add-relation="emit('openRelationPicker', currentQ!.id)"
+              @redo-question="sessionStore.clearQuestionAnswer(currentQ!.id)"
             />
 
             <!-- Prev / Next Navigation Footer -->
@@ -455,11 +535,13 @@ const modeTabs: Array<{ key: PracticeMode; label: string }> = [
                 :relations="questionsStore.getRelationsFor(q.id)"
                 :submitted="Boolean(session.answers[q.id]?.submitted)"
                 :is-correct="session.answers[q.id]?.isCorrect"
+                :can-redo="session.mode === 'practice'"
                 @save-note="(note) => engine.saveNote(q, note)"
                 @remove-wrong-book="engine.removeFromWrongBook(q)"
                 @add-wrong-book="questionsStore.manualAddWrongBook(q)"
                 @open-relation="(rel) => (activeRelation = rel)"
                 @add-relation="emit('openRelationPicker', q.id)"
+                @redo-question="sessionStore.clearQuestionAnswer(q.id)"
               />
             </div>
           </template>
@@ -515,6 +597,17 @@ const modeTabs: Array<{ key: PracticeMode; label: string }> = [
 
     <!-- Slide-out Relation Split Panel -->
     <PcRelationDrawer :resolved="activeRelation" @close="activeRelation = null" />
+
+    <ClearProgressModal
+      :open="clearModalOpen"
+      :bank-names="clearTargetInfo.names"
+      :answered-count="clearTargetInfo.answered"
+      :wrong-book-count="clearTargetInfo.wrong"
+      :session-only="!isBankPracticeSession"
+      :busy="clearingBusy"
+      @close="clearModalOpen = false"
+      @confirm="handleConfirmClearRecords"
+    />
   </div>
 
   <!-- Fallback if no active session -->

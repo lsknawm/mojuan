@@ -36,6 +36,7 @@ import {
   handleDeleteRelation,
   handleDeleteSession,
   handleGetStudyStats,
+  handleResetBanksProgress,
   handleSaveSettings,
   handleUpsertProgress,
   handleUpsertRelation,
@@ -157,6 +158,7 @@ export class ApiServer {
       { method: 'PUT', pattern: '/api/v1/questions/:id/personal-tags', auth: true, handler: handleUpdatePersonalTags },
       { method: 'POST', pattern: '/api/v1/questions/personal-tags/bulk', auth: true, handler: handleBulkPersonalTags },
 
+      { method: 'POST', pattern: '/api/v1/progress/reset-banks', auth: true, handler: handleResetBanksProgress },
       { method: 'PUT', pattern: '/api/v1/progress/:questionId', auth: true, handler: handleUpsertProgress },
       { method: 'POST', pattern: '/api/v1/records', auth: true, handler: handleAppendRecord },
       { method: 'PUT', pattern: '/api/v1/relations', auth: true, handler: handleUpsertRelation },
